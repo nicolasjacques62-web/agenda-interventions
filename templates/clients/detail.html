@@ -541,6 +541,26 @@
       </div>
     </div>
 
+    <!-- Demandes clients (fiches de contact) -->
+    <div class="card mt-3">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-telephone-inbound me-2"></i>Demandes / fiches de contact ({{ client.demandes|length }})</span>
+        <a href="{{ url_for('demande_nouvelle', client_id=client.id) }}" class="btn btn-sm btn-outline-primary">
+          <i class="bi bi-plus-lg me-1"></i>Nouvelle demande
+        </a>
+      </div>
+      {% if client.demandes %}
+      <div class="list-group list-group-flush">
+        {% for dm in client.demandes | sort(attribute='date_contact', reverse=True) %}
+        <a href="{{ url_for('demande_detail', id=dm.id) }}" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center small">
+          <span><b>{{ dm.reference }}</b> · {{ dm.date_contact.strftime('%d/%m/%Y') }} · {{ dm.nuisibles_libelles|join(', ') or (dm.description or '')[:60] }}</span>
+          <span class="badge bg-{{ dm.statut_couleur }}">{{ dm.statut_label }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
     <!-- Audits -->
     <div class="card mt-3">
       <div class="card-header d-flex justify-content-between align-items-center">
