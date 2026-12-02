@@ -150,6 +150,111 @@
       </div>
     </div>
 
+    <!-- Résultat de la visite (NF EN 16636 § 5.10 à 5.12) -->
+    <div class="card mb-3" id="resultat-card">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-clipboard-check me-2"></i>Résultat de la visite</span>
+        <span class="badge bg-light text-secondary border">CEPA 5.10 – 5.12</span>
+      </div>
+      <div class="card-body row g-3">
+        <div class="col-md-6">
+          <label class="form-label fw-semibold small">Type de visite</label>
+          <select name="type_visite" class="form-select form-select-sm">
+            <option value="">—</option>
+            {% for k, l in types_visite %}<option value="{{ k }}" {% if bon and bon.type_visite == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-md-6">
+          <label class="form-label fw-semibold small">Efficacité du traitement</label>
+          <select name="efficacite" class="form-select form-select-sm">
+            <option value="">—</option>
+            {% for k, l in efficacites %}<option value="{{ k }}" {% if bon and bon.efficacite == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-12">
+          <input type="text" name="efficacite_commentaire" class="form-control form-control-sm"
+                 placeholder="Commentaire sur l'efficacité : plus de traces, consommation en baisse, nouvelles traces en cave…"
+                 value="{{ bon.efficacite_commentaire or '' if bon else '' }}">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label fw-semibold small">Délai de rentrée</label>
+          <select name="delai_rentree" class="form-select form-select-sm">
+            <option value="">—</option>
+            {% for k, l in delais_rentree %}<option value="{{ k }}" {% if bon and bon.delai_rentree == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label fw-semibold small">Précision délai / consignes</label>
+          <input type="text" name="delai_rentree_detail" class="form-control form-control-sm" placeholder="Aérer 1 h, ne pas laver les plinthes 3 semaines…"
+                 value="{{ bon.delai_rentree_detail or '' if bon else '' }}">
+        </div>
+        <div class="col-md-4">
+          <label class="form-label fw-semibold small">Prochaine visite recommandée</label>
+          <input type="date" name="prochaine_visite" id="prochaine_visite" class="form-control form-control-sm" value="{{ prochaine_init or '' }}">
+        </div>
+
+        <div class="col-12">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <label class="form-label fw-semibold small mb-0">Postes d'appâtage / pièges contrôlés</label>
+            <button type="button" class="btn btn-outline-primary btn-sm py-0" onclick="ajouterPoste()"><i class="bi bi-plus-lg me-1"></i>Poste</button>
+          </div>
+          <div class="form-text mt-0 mb-1" id="postes-info">{% if postes_init and not (bon and bon.postes) %}Postes repris du dernier passage à cette adresse : indiquez l'état de chacun.{% endif %}</div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" id="postes-table">
+              <thead class="table-light"><tr><th style="width:70px">N°</th><th>Emplacement</th><th style="width:200px">État</th><th style="width:150px">Action</th><th>Remarque</th><th></th></tr></thead>
+              <tbody id="postes-body"></tbody>
+            </table>
+          </div>
+          <div id="postes-vide" class="text-muted small py-1">Aucun poste — ajoutez-les si la prestation en comporte (dératisation, pièges).</div>
+        </div>
+      </div>
+    </div>
+    <template id="poste-modele">
+      <tr>
+        <td><input type="text" name="poste_num[]" class="form-control form-control-sm"></td>
+        <td><input type="text" name="poste_emplacement[]" class="form-control form-control-sm" placeholder="Cave, local poubelles…"></td>
+        <td><select name="poste_etat[]" class="form-select form-select-sm">{% for k, l in poste_etats %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></td>
+        <td><select name="poste_action[]" class="form-select form-select-sm">{% for k, l in poste_actions %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></td>
+        <td><input type="text" name="poste_remarque[]" class="form-control form-control-sm"></td>
+        <td><button type="button" class="btn btn-link btn-sm text-danger p-0" onclick="this.closest('tr').remove();majPostesVide()" title="Retirer la ligne"><i class="bi bi-x-lg"></i></button></td>
+      </tr>
+    </template>
+    <script>
+    (function(){
+      var corps = document.getElementById('postes-body');
+      window.majPostesVide = function(){ document.getElementById('postes-vide').style.display = corps.children.length ? 'none' : ''; };
+      window.ajouterPoste = function(p){
+        var tr = document.getElementById('poste-modele').content.firstElementChild.cloneNode(true);
+        var n = corps.children.length + 1;
+        p = p || {num: String(n)};
+        tr.querySelector('[name="poste_num[]"]').value = p.num || '';
+        tr.querySelector('[name="poste_emplacement[]"]').value = p.emplacement || '';
+        if (p.etat) tr.querySelector('[name="poste_etat[]"]').value = p.etat;
+        if (p.action) tr.querySelector('[name="poste_action[]"]').value = p.action;
+        tr.querySelector('[name="poste_remarque[]"]').value = p.remarque || '';
+        corps.appendChild(tr); majPostesVide();
+      };
+      ({{ (postes_init or [])|tojson }}).forEach(function(p){ ajouterPoste(p); });
+      majPostesVide();
+      // Nouveau bon : reprendre les postes du dernier passage quand on choisit l'intervention
+      var sel = document.querySelector('select[name="intervention_id"]');
+      if (sel) sel.addEventListener('change', function(){
+        if (!sel.value) return;
+        fetch('{{ url_for("bon_api_resultat_precedent") }}?intervention_id=' + encodeURIComponent(sel.value), {credentials:'same-origin'})
+          .then(function(r){ return r.ok ? r.json() : null; }).then(function(d){
+            if (!d) return;
+            var pv = document.getElementById('prochaine_visite');
+            if (d.prochaine_visite && !pv.value) pv.value = d.prochaine_visite;
+            var vides = Array.prototype.every.call(corps.querySelectorAll('[name="poste_emplacement[]"]'), function(i){ return !i.value; });
+            if (vides && d.postes.length) {
+              corps.innerHTML = ''; d.postes.forEach(function(p){ ajouterPoste(p); });
+              document.getElementById('postes-info').textContent = "Postes repris du dernier passage à cette adresse : indiquez l'état de chacun.";
+            }
+          }).catch(function(){});
+      });
+    })();
+    </script>
+
     <!-- Préconisations -->
     <div class="card mb-3">
       <div class="card-header d-flex justify-content-between align-items-center">
@@ -574,9 +679,13 @@ function previewPhoto(input) {
 // fonctionne aussi hors-ligne : enregistré localement, il repart tout seul
 // dès que le réseau revient, sans rien perdre de ce qui a été saisi.
 {% if bon %}
-rendreFormulaireHorsLigneCompatible(document.getElementById('bon-form'), {
-  key: 'bon-{{ bon.id }}',
-  label: 'Bon {{ bon.numero }}',
+// offline.js est chargé en fin de page (base.html) : on attend qu'il soit là
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof rendreFormulaireHorsLigneCompatible === 'function')
+    rendreFormulaireHorsLigneCompatible(document.getElementById('bon-form'), {
+      key: 'bon-{{ bon.id }}',
+      label: 'Bon {{ bon.numero }}',
+    });
 });
 {% endif %}
 
