@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Nouvelle proposition' if nouvelle else 'Modifier ' ~ p.reference }}{% endblock %}
+{% block page_title %}<i class="bi bi-file-earmark-check me-2"></i>{{ 'Proposition technique — ' ~ audit.client.nom_affichage if nouvelle else 'Modifier la proposition ' ~ p.reference }}{% endblock %}
+
+{% block head %}
+<style>
+  .lettre { display:inline-flex; width:22px; height:22px; border-radius:50%; background:#1aabe3; color:#fff;
+            font-size:.75rem; font-weight:700; align-items:center; justify-content:center; margin-right:.4rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<form method="POST" autocomplete="off">
+<div class="alert alert-info py-2 small"><i class="bi bi-info-circle me-1"></i>
+  Établie d'après le diagnostic <a href="{{ url_for('audit_detail', id=audit.id) }}" class="fw-semibold">{{ audit.reference }}</a>
+  du {{ audit.date_audit.strftime('%d/%m/%Y') }}. Les points a à f (risque, nuisibles, niveau, facteurs) sont repris
+  automatiquement de l'audit dans le PDF ; les textes ci-dessous sont préremplis, à relire et ajuster.</div>
+<div class="row g-3">
+  <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-header">Identification</div>
+      <div class="card-body row g-2">
+        <div class="col-6"><label class="form-label small fw-semibold">Date</label>
+          <input type="date" name="date_proposition" class="form-control form-control-sm" value="{{ p.date_proposition.strftime('%Y-%m-%d') if p.date_proposition else '' }}"></div>
+        <div class="col-6"><label class="form-label small fw-semibold">Statut</label>
+          <select name="statut" class="form-select form-select-sm">
+            {% for k, l, c in statuts %}<option value="{{ k }}" {% if p.statut == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Site à traiter</label>
+          <textarea name="site" class="form-control form-control-sm" rows="2">{{ p.site or '' }}</textarea></div>
+        <div class="col-6"><label class="form-label small fw-semibold">Type de contrat</label>
+          <select name="type_contrat" class="form-select form-select-sm">
+            <option value="annuel" {% if p.type_contrat == 'annuel' %}selected{% endif %}>Contrat annuel</option>
+            <option value="ponctuel" {% if p.type_contrat == 'ponctuel' %}selected{% endif %}>Intervention ponctuelle</option>
+          </select></div>
+        <div class="col-6"><label class="form-label small fw-semibold">Durée / passages</label>
+          <input type="text" name="duree" class="form-control form-control-sm" placeholder="1 an, 6 passages…" value="{{ p.duree or '' }}"></div>
+      </div>
+    </div>
+    <div class="card mb-3">
+      <div class="card-header"><span class="lettre">l</span>Proposition chiffrée (devis Isanet)</div>
+      <div class="card-body row g-2">
+        <div class="col-6"><label class="form-label small fw-semibold">N° du devis</label>
+          <input type="text" name="devis_numero" class="form-control form-control-sm" placeholder="D2026-0123" value="{{ p.devis_numero or '' }}"></div>
+        <div class="col-6"><label class="form-label small fw-semibold">Montant HT (€)</label>
+          <input type="text" inputmode="decimal" name="devis_montant_ht" class="form-control form-control-sm" placeholder="480,00"
+                 value="{{ ('%.2f'|format(p.devis_montant_ht)).replace('.', ',') if p.devis_montant_ht is not none else '' }}"></div>
+        <div class="col-12 form-text mt-0">La proposition renvoie à ce devis : le client signe les deux ensemble.</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-8">
+    <div class="card mb-3">
+      <div class="card-body">
+        <label class="form-label fw-semibold"><span class="lettre">g</span>Stratégie proposée et méthodes d'intervention</label>
+        <textarea name="strategie" class="form-control form-control-sm mb-3" rows="7">{{ p.strategie or '' }}</textarea>
+        <label class="form-label fw-semibold"><span class="lettre">h</span>Prévention et responsabilités du client</label>
+        <textarea name="prevention_client" class="form-control form-control-sm mb-3" rows="6">{{ p.prevention_client or '' }}</textarea>
+        <label class="form-label fw-semibold"><span class="lettre">i</span>Assistance extérieure suggérée <span class="text-muted fw-normal small">(si nécessaire)</span></label>
+        <textarea name="assistance_exterieure" class="form-control form-control-sm mb-3" rows="2" placeholder="Maçon pour reboucher les points d'entrée, apiculteur…">{{ p.assistance_exterieure or '' }}</textarea>
+        <label class="form-label fw-semibold"><span class="lettre">j</span>Risques liés au traitement proposé et précautions</label>
+        <textarea name="risques_traitement" class="form-control form-control-sm mb-3" rows="6">{{ p.risques_traitement or '' }}</textarea>
+        <label class="form-label fw-semibold"><span class="lettre">k</span>Autres informations <span class="text-muted fw-normal small">(facultatif)</span></label>
+        <textarea name="autres_infos" class="form-control form-control-sm" rows="2">{{ p.autres_infos or '' }}</textarea>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="d-flex gap-2 justify-content-end mb-4">
+  <a href="{{ url_for('proposition_detail', id=p.id) if p.id else url_for('audit_detail', id=audit.id) }}" class="btn btn-outline-secondary">Annuler</a>
+  <button type="submit" class="btn btn-primary"><i class="bi bi-check2 me-1"></i>Enregistrer la proposition</button>
+</div>
+</form>
+{% endblock %}
