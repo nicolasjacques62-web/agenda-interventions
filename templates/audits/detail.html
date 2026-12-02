@@ -12,6 +12,9 @@
 <a href="{{ url_for('audit_pdf', id=audit.id) }}?dl=1" class="btn btn-outline-secondary btn-sm">
   <i class="bi bi-download me-1"></i>Télécharger
 </a>
+<a href="{{ url_for('proposition_nouvelle', id=audit.id) }}" class="btn btn-primary btn-sm">
+  <i class="bi bi-file-earmark-check me-1"></i>Proposition technique
+</a>
 {% endblock %}
 
 {#- ───────── Calculs d'avancement (hors blocks pour être visibles dans content ET scripts) ───────── #}
@@ -149,6 +152,25 @@
           {% endif %}
         </table>
       </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-file-earmark-check me-1"></i>Propositions (§5.7)</span>
+        <a href="{{ url_for('proposition_nouvelle', id=audit.id) }}" class="btn btn-sm btn-outline-primary py-0"><i class="bi bi-plus-lg"></i></a>
+      </div>
+      {% if audit.propositions %}
+      <div class="list-group list-group-flush">
+        {% for pr in audit.propositions %}
+        <a href="{{ url_for('proposition_detail', id=pr.id) }}" class="list-group-item list-group-item-action small d-flex justify-content-between align-items-center">
+          <span><b>{{ pr.reference }}</b>{% if pr.devis_numero %} · devis {{ pr.devis_numero }}{% endif %}</span>
+          <span class="badge bg-{{ pr.statut_couleur }}">{{ pr.statut_label }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="card-body small text-muted">À joindre au devis Isanet : générée depuis ce diagnostic, signée par le client.</div>
+      {% endif %}
     </div>
 
     {% if audit.statut == 'brouillon' %}
