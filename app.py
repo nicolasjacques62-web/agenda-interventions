@@ -5677,6 +5677,173 @@ def proposition_pdf(id):
         flash(f'Erreur PDF : {e}', 'danger')
         return redirect(url_for('proposition_detail', id=id))
 
+# ─── SAUVEGARDE DE LA BASE (CEPA / NF EN 16636 § 6.4) ───────────────────────
+# Export complet (une table = un fichier JSON) dans un ZIP : téléchargeable
+# depuis Paramètres, et envoyé automatiquement par e-mail chaque mois.
+_SAUV_COLONNES_SECRETES = {'password_hash', 'portal_password_hash', 'reset_token', 'reset_token_expiry'}
+_SAUV_LIMITE_MAIL = 200_000      # dans la copie envoyée par e-mail, les fichiers (photos…) plus gros sont retirés
+
+
+def _sauv_valeur(v):
+    from decimal import Decimal
+    import datetime as _dt
+    if isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return base64.b64encode(bytes(v)).decode('ascii')
+    return v
+
+
+def generer_sauvegarde(chemin, pour_email=False):
+    """Écrit le ZIP de sauvegarde dans `chemin` et renvoie le nombre de lignes par table.
+    pour_email : retire les secrets (mots de passe, jetons) et les gros fichiers."""
+    import zipfile
+    comptes = {}
+    with zipfile.ZipFile(chemin, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for table in db.metadata.sorted_tables:
+            cols = [c.name for c in table.columns]
+            lignes = []
+            try:
+                res = db.session.execute(table.select()).mappings()
+                for r in res:
+                    d = {}
+                    for c in cols:
+                        v = _sauv_valeur(r.get(c))
+                        if pour_email:
+                            if c in _SAUV_COLONNES_SECRETES:
+                                v = None
+                            elif isinstance(v, str) and len(v) > _SAUV_LIMITE_MAIL:
+                                v = '[fichier non inclus dans la copie e-mail — voir la sauvegarde complète]'
+                        d[c] = v
+                    if pour_email and table.name == 'parametres' and any(
+                            m in (d.get('cle') or '').lower() for m in ('token', 'secret', 'password', 'mdp')):
+                        d['valeur'] = None
+                    lignes.append(d)
+            except Exception as e:
+                db.session.rollback()
+                lignes = {'erreur': str(e)}
+            comptes[table.name] = len(lignes) if isinstance(lignes, list) else 'erreur'
+            z.writestr(f"tables/{table.name}.json", json.dumps(lignes, ensure_ascii=False, indent=1))
+        manifeste = {'application': 'Agenda HPS 3D', 'date': _maintenant_fr().strftime('%d/%m/%Y %H:%M'),
+                     'type': 'copie e-mail (sans secrets ni gros fichiers)' if pour_email else 'complète',
+                     'tables': comptes}
+        z.writestr('manifeste.json', json.dumps(manifeste, ensure_ascii=False, indent=2))
+        z.writestr('LISEZMOI.txt',
+                   "Sauvegarde de l'application Agenda HPS 3D\n"
+                   f"Date : {manifeste['date']} — type : {manifeste['type']}\n\n"
+                   "Le dossier tables/ contient une copie de chaque table de la base (format JSON, une ligne\n"
+                   "par enregistrement). Le fichier manifeste.json indique le nombre d'enregistrements par table.\n"
+                   "À conserver au moins un an (NF EN 16636 § 6.4). Ne pas transmettre : contient des données clients.\n")
+    return comptes
+
+
+def _sauv_journal(entree):
+    try:
+        j = json.loads(get_param('sauvegardes_journal', '[]') or '[]')
+    except ValueError:
+        j = []
+    j.insert(0, entree)
+    set_param('sauvegardes_journal', json.dumps(j[:36], ensure_ascii=False))
+
+
+def envoyer_sauvegarde_email(origine='automatique'):
+    """Génère la copie e-mail et l'envoie à l'adresse de contact. Renvoie (ok, message)."""
+    import tempfile
+    api_key = ''.join(os.environ.get('APP_BREVO_API_KEY', '').split())
+    dest = get_param('email') or os.environ.get('APP_MAIL_USERNAME', '')
+    date = _maintenant_fr()
+    if not api_key or not dest:
+        ok, msg, taille, comptes = False, "Clé API Brevo ou e-mail de contact manquant.", 0, {}
+    else:
+        with tempfile.NamedTemporaryFile(suffix='.zip') as f:
+            comptes = generer_sauvegarde(f.name, pour_email=True)
+            f.seek(0)
+            contenu = f.read()
+        taille = len(contenu)
+        nom = f"sauvegarde_agenda_{date.strftime('%Y-%m-%d')}.zip"
+        total = sum(v for v in comptes.values() if isinstance(v, int))
+        soc = get_param('societe', 'HPS')
+        payload = json.dumps({
+            "sender": {"name": soc, "email": dest}, "to": [{"email": dest}],
+            "subject": f"Sauvegarde mensuelle de l'agenda — {date.strftime('%d/%m/%Y')}",
+            "htmlContent": (f"<p>Voici la sauvegarde {origine} de la base de l'application "
+                            f"({total} enregistrements, {round(taille / 1024 / 1024, 1)} Mo).</p>"
+                            "<p>À enregistrer dans le dossier CEPA (conservation au moins un an, NF EN 16636 § 6.4). "
+                            "Les photos et documents volumineux ne sont pas dans cette copie : la sauvegarde complète "
+                            "se télécharge depuis Paramètres → Sauvegardes.</p>"),
+            "attachment": [{"name": nom, "content": base64.b64encode(contenu).decode('ascii')}],
+        }).encode('utf-8')
+        req = urllib.request.Request('https://api.brevo.com/v3/smtp/email', data=payload,
+                                     headers={'api-key': api_key, 'Content-Type': 'application/json'}, method='POST')
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                ok = resp.status in (200, 201, 202)
+                msg = f"Sauvegarde envoyée à {dest}." if ok else f"Erreur Brevo : statut {resp.status}"
+        except urllib.error.HTTPError as e:
+            ok, msg = False, f"Erreur Brevo {e.code} : {e.read().decode('utf-8', errors='ignore')[:200]}"
+        except Exception as e:
+            ok, msg = False, str(e)[:200]
+    _sauv_journal({'date': date.strftime('%Y-%m-%d %H:%M'), 'type': f"E-mail ({origine})",
+                   'taille_ko': round(taille / 1024), 'ok': ok, 'message': msg,
+                   'enregistrements': sum(v for v in comptes.values() if isinstance(v, int))})
+    return ok, msg
+
+
+def sauvegarde_mensuelle_si_due():
+    """Appelée par la boucle de surveillance : une sauvegarde par mois, à partir du 1er à 3 h."""
+    maintenant = _maintenant_fr()
+    mois = maintenant.strftime('%Y-%m')
+    if maintenant.hour < 3 or get_param('sauvegarde_auto_mois', '') == mois:
+        return
+    set_param('sauvegarde_auto_mois', mois)   # posé avant l'envoi : évite un doublon entre workers
+    ok, msg = envoyer_sauvegarde_email('mensuelle automatique')
+    if not ok:
+        envoyer_email_admin("⚠️ Sauvegarde mensuelle échouée",
+                            f"<p>La sauvegarde automatique du {maintenant.strftime('%d/%m/%Y')} n'a pas pu être envoyée : "
+                            f"{msg}</p><p>Téléchargez-la depuis Paramètres → Sauvegardes.</p>")
+
+
+@app.route('/parametres/sauvegardes')
+@login_required
+def sauvegardes():
+    try:
+        journal = json.loads(get_param('sauvegardes_journal', '[]') or '[]')
+    except ValueError:
+        journal = []
+    return render_template('sauvegardes.html', journal=journal,
+                           email=get_param('email') or os.environ.get('APP_MAIL_USERNAME', ''),
+                           prochaine=(_maintenant_fr().replace(day=1) + timedelta(days=32)).replace(day=1))
+
+
+@app.route('/parametres/sauvegardes/telecharger', methods=['POST'])
+@login_required
+def sauvegarde_telecharger():
+    import tempfile
+    f = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
+    f.close()
+    comptes = generer_sauvegarde(f.name)
+    date = _maintenant_fr()
+    taille = os.path.getsize(f.name)
+    _sauv_journal({'date': date.strftime('%Y-%m-%d %H:%M'), 'type': 'Téléchargement complet',
+                   'taille_ko': round(taille / 1024), 'ok': True,
+                   'message': f"Téléchargée par {current_user.nom or current_user.username}",
+                   'enregistrements': sum(v for v in comptes.values() if isinstance(v, int))})
+    with open(f.name, 'rb') as fh:
+        data = io.BytesIO(fh.read())
+    os.unlink(f.name)
+    return send_file(data, download_name=f"sauvegarde_complete_agenda_{date.strftime('%Y-%m-%d_%Hh%M')}.zip",
+                     mimetype='application/zip', as_attachment=True)
+
+
+@app.route('/parametres/sauvegardes/envoyer', methods=['POST'])
+@login_required
+def sauvegarde_envoyer():
+    ok, msg = envoyer_sauvegarde_email('manuelle')
+    flash(msg, 'success' if ok else 'danger')
+    return redirect(url_for('sauvegardes'))
+
 # ─── AMDEC (FMEA) ─────────────────────────────────────────────────────────────
 
 def _parse_amdec_form(form):
@@ -7451,6 +7618,14 @@ def _keep_alive():
                         set_param('maintenance_alerte_envoyee', '1')
         except Exception:
             pass
+
+        # ── Sauvegarde mensuelle par e-mail (CEPA 6.4) ──
+        if cycle % 15 == 5:
+            try:
+                with app.app_context():
+                    sauvegarde_mensuelle_si_due()
+            except Exception:
+                pass
 
         # ── Synchronisation Outlook (environ toutes les 12 minutes) ──
         if cycle % 3 == 0:
