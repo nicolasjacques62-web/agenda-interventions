@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Import Nexio{% endblock %}
+{% block page_title %}<i class="bi bi-cloud-arrow-down me-2"></i>Importer les engagements Nexio (AMSOM){% endblock %}
+
+{% block topbar_actions %}
+<span class="small text-muted me-2">Dernier import : {{ dernier.strftime('%d/%m/%Y à %H:%M') if dernier else 'jamais' }}</span>
+<a href="{{ nexio_url }}" target="_blank" rel="noopener" class="btn btn-outline-secondary btn-sm"><i class="bi bi-box-arrow-up-right me-1"></i>Ouvrir Nexio</a>
+{% endblock %}
+
+{% block content %}
+<style>
+  .pill{font-size:12px;font-weight:600;border-radius:20px;padding:3px 9px;white-space:nowrap;display:inline-block}
+  .p-nouveau{background:#e3f6e8;color:#1e7e34}.p-maj{background:#fff3cd;color:#8a6100}.p-inchange{background:#eef0f3;color:#6c757d}
+  .p-annuler,.p-annule_nexio{background:#fde2e1;color:#b02a37}
+  .ref{font-weight:700;color:#1b8fc0;white-space:nowrap}
+  .drop{border:2px dashed #9fd6ee;background:#f3fafd;border-radius:10px;padding:16px}
+  #tbl td{vertical-align:middle;font-size:.88rem}
+</style>
+
+{% if not apercu %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <form method="post" enctype="multipart/form-data" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="card-header"><i class="bi bi-1-circle me-2"></i>Déposer l'export CSV de Nexio</div>
+      <div class="card-body">
+        {% if erreur %}<div class="alert alert-danger py-2">{{ erreur }}</div>{% endif %}
+        <div class="drop mb-3">
+          <input type="file" name="fichier" accept=".csv,text/csv" class="form-control" required>
+          <div class="form-text mt-2">Dans Nexio : <b>Liste des engagements</b> → choisissez les états voulus (ex. « Nouveau » et « Pris en charge ») → bouton <b>CSV</b>.</div>
+        </div>
+        <button class="btn btn-primary"><i class="bi bi-eye me-1"></i>Voir l'aperçu</button>
+        <span class="small text-muted ms-2">Rien n'est enregistré avant votre validation.</span>
+      </div>
+    </form>
+  </div>
+  <div class="col-lg-5">
+    <div class="card"><div class="card-body small">
+      <div class="fw-semibold mb-2"><i class="bi bi-info-circle me-1"></i>Comment ça marche</div>
+      <ul class="mb-0 ps-3">
+        <li>Chaque engagement devient une intervention : la référence Nexio sert de n° de bon de commande.</li>
+        <li><b>Pas de doublon</b> : un engagement déjà importé est seulement mis à jour (état, délai, montant), sa date de RDV n'est pas touchée.</li>
+        <li>Un engagement annulé dans Nexio annule l'intervention encore planifiée (si vous le cochez).</li>
+        <li>La date proposée tombe dans le délai Nexio, de préférence un jour où une tournée passe déjà dans la commune.</li>
+      </ul>
+    </div></div>
+  </div>
+</div>
+
+{% else %}
+<form method="post" id="formValider">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="valider">
+  <input type="hidden" name="lignes_json" value="{{ lignes_json }}">
+  <div class="row g-3 mb-3">
+    <div class="col-lg-6">
+      <div class="drop d-flex align-items-center gap-3 h-100">
+        <i class="bi bi-filetype-csv" style="font-size:34px;color:#29ACE2"></i>
+        <div class="flex-grow-1"><div class="fw-semibold">{{ nom_fichier }}</div>
+          <div class="small text-muted">{{ apercu|length }} engagement(s) lu(s)</div></div>
+        <a href="{{ url_for('nexio_import') }}" class="btn btn-outline-secondary btn-sm">Changer</a>
+      </div>
+    </div>
+    <div class="col-lg-6">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="row g-2">
+          <div class="col-6"><label class="form-label small fw-semibold mb-1">Client</label>
+            <select name="client_id" class="form-select form-select-sm" required>
+              {% for c in clients %}<option value="{{ c.id }}" {% if client_amsom and c.id==client_amsom.id %}selected{% endif %}>{{ c.nom_affichage }}</option>{% endfor %}
+            </select></div>
+          <div class="col-6"><label class="form-label small fw-semibold mb-1">Technicien par défaut</label>
+            <select name="technicien" class="form-select form-select-sm">
+              <option value="">—</option>
+              {% for t in techniciens %}<option>{{ t }}</option>{% endfor %}
+            </select></div>
+        </div>
+        <div class="form-check mt-2 small"><input class="form-check-input" type="checkbox" name="notifier" value="1" id="notif">
+          <label class="form-check-label" for="notif">Prévenir le client (portail / mail / SMS) des nouveaux RDV</label></div>
+      </div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><i class="bi bi-eye me-2"></i>Aperçu avant import</span>
+      <span class="d-flex gap-2 flex-wrap">
+        <span class="pill p-nouveau">{{ compte.nouveau }} nouveau(x)</span>
+        <span class="pill p-maj">{{ compte.maj }} mis à jour</span>
+        <span class="pill p-inchange">{{ compte.inchange }} inchangé(s)</span>
+        {% if compte.annuler %}<span class="pill p-annuler">{{ compte.annuler }} à annuler</span>{% endif %}
+      </span>
+    </div>
+    <div class="table-responsive">
+    <table class="table mb-0" id="tbl">
+      <thead class="table-light"><tr>
+        <th style="width:34px"><input class="form-check-input" type="checkbox" id="toutCocher" checked></th>
+        <th>Réf. Nexio</th><th>Prestation</th><th>Adresse du site</th><th>Délai / fin prévue</th><th>Montant HT</th>
+        <th style="min-width:200px">Date du RDV</th><th>Technicien</th><th>Dans l'agenda</th></tr></thead>
+      <tbody>
+      {% for a in apercu %}{% set l = a.l %}
+        <tr>
+          <td><input class="form-check-input ligne" type="checkbox" name="choisir" value="{{ l.ref }}"
+                     {% if a.statut in ('nouveau','maj','annuler') %}checked{% endif %}
+                     {% if a.statut in ('inchange','annule_nexio') %}disabled{% endif %}></td>
+          <td class="ref">{{ l.ref }}<div class="small text-muted fw-normal">{{ l.etat }}</div></td>
+          <td>{{ a.type }}<div class="small text-muted">{{ l.descriptif }}</div></td>
+          <td>{{ l.adresse }}<div class="small text-muted">{{ l.commune }}{% if l.locataire %} · locataire {{ l.locataire }}{% endif %}</div></td>
+          <td>{{ l.delai or '—' }}<div class="small text-muted">{% if l.fin %}avant le {{ l.fin.strftime('%d/%m/%Y') }}{% endif %}</div></td>
+          <td class="text-nowrap">{{ ('%.2f'|format(l.montant)).replace('.', ',') ~ ' €' if l.montant is not none else '—' }}</td>
+          <td>
+            {% if a.statut == 'nouveau' %}
+              <input type="datetime-local" name="date_{{ l.ref }}" class="form-control form-control-sm" value="{{ a.date_prop.strftime('%Y-%m-%dT%H:%M') }}">
+              {% if a.raison %}<div class="small text-success"><i class="bi bi-stars"></i> {{ a.raison }}</div>{% endif %}
+              {% if l.fin and a.date_prop.date() > l.fin %}<div class="small text-danger"><i class="bi bi-exclamation-triangle"></i> après la fin prévue</div>{% endif %}
+            {% elif a.inter %}
+              <span class="small">{{ a.inter.date_planifiee.strftime('%d/%m/%Y %H:%M') }}</span>
+            {% else %}—{% endif %}
+          </td>
+          <td>
+            {% if a.statut == 'nouveau' %}
+            <select name="tech_{{ l.ref }}" class="form-select form-select-sm"><option value="">(défaut)</option>
+              {% for t in techniciens %}<option>{{ t }}</option>{% endfor %}</select>
+            {% elif a.inter %}<span class="small">{{ a.inter.technicien or '—' }}</span>{% endif %}
+          </td>
+          <td>
+            {% if a.statut == 'nouveau' %}<span class="pill p-nouveau">Nouveau</span>
+            {% elif a.statut == 'maj' %}<span class="pill p-maj">Déjà présent</span><div class="small text-muted mt-1">{{ a.inter.reference }} · sera mis à jour</div>
+            {% elif a.statut == 'inchange' %}<span class="pill p-inchange">Inchangé</span><div class="small text-muted mt-1">{{ a.inter.reference }}</div>
+            {% elif a.statut == 'annuler' %}<span class="pill p-annuler">Annulé dans Nexio</span><div class="small text-muted mt-1">{{ a.inter.reference }} sera annulée</div>
+            {% else %}<span class="pill p-annule_nexio">Annulé dans Nexio</span><div class="small text-muted mt-1">non importé</div>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="card-footer d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span class="small text-muted"><i class="bi bi-shield-check me-1"></i>Pas de doublon : une référence Nexio déjà présente est mise à jour, jamais recréée.</span>
+      <span><a href="{{ url_for('nexio_import') }}" class="btn btn-outline-secondary btn-sm me-2">Annuler</a>
+        <button class="btn btn-primary btn-sm" id="btnValider"><i class="bi bi-check2 me-1"></i>Importer <span id="nbChoisis"></span> engagement(s)</button></span>
+    </div>
+  </div>
+</form>
+<script>
+(function(){
+  const cases = () => Array.from(document.querySelectorAll('.ligne:not([disabled])'));
+  function maj(){ const n = cases().filter(c=>c.checked).length; document.getElementById('nbChoisis').textContent = n;
+    document.getElementById('btnValider').disabled = n === 0; }
+  document.getElementById('toutCocher').addEventListener('change', e=>{ cases().forEach(c=>c.checked=e.target.checked); maj(); });
+  cases().forEach(c=>c.addEventListener('change', maj)); maj();
+})();
+</script>
+{% endif %}
+{% endblock %}
