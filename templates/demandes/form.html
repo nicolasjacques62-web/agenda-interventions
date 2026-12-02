@@ -167,6 +167,14 @@
 
 {% block scripts %}
 <script>
+{% if nouvelle %}
+// Heure de la prise de contact = heure du téléphone / PC (le serveur est en UTC)
+(function(){
+  var el = document.querySelector('input[name="date_contact"]'); if (!el) return;
+  var d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  el.value = d.toISOString().slice(0, 16);
+})();
+{% endif %}
 (function(){
   var sel = document.getElementById('clientSel');
   if (!sel) return;
