@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% set d = demande %}
+{% block title %}{{ 'Nouvelle demande' if nouvelle else 'Modifier ' ~ d.reference }}{% endblock %}
+{% block page_title %}<i class="bi bi-telephone-inbound me-2"></i>{{ 'Nouvelle demande client' if nouvelle else 'Modifier la demande ' ~ d.reference }}{% endblock %}
+
+{% block head %}
+<style>
+  .nuis-chip { border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; }
+  .nuis-chip.active { background:#f0faff; border-color:#1aabe3; }
+  .nuis-detail { display:none; }
+  .nuis-chip.active .nuis-detail { display:flex; }
+  .card-header .num { display:inline-flex; width:22px; height:22px; border-radius:50%; background:#1aabe3; color:#fff;
+                      font-size:.75rem; align-items:center; justify-content:center; margin-right:.4rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+{% set nd = {} %}
+{% if d %}{% for n in d.nuisibles %}{% set _ = nd.update({n.type: n}) %}{% endfor %}{% endif %}
+<form method="POST" autocomplete="off">
+<div class="row g-3">
+  <div class="col-lg-6">
+    <div class="card mb-3">
+      <div class="card-header"><span class="num">1</span>Prise de contact</div>
+      <div class="card-body row g-2">
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Date et heure</label>
+          <input type="datetime-local" name="date_contact" class="form-control form-control-sm"
+                 value="{{ d.date_contact.strftime('%Y-%m-%dT%H:%M') if d and d.date_contact else maintenant }}">
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Mode de contact</label>
+          <select name="mode_contact" class="form-select form-select-sm">
+            {% for k, l in modes %}<option value="{{ k }}" {% if d and d.mode_contact == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Reçue par</label>
+          <input type="text" name="recu_par" class="form-control form-control-sm" list="tech-list"
+                 value="{{ d.recu_par if d and d.recu_par else (current_user.nom or current_user.username) }}">
+          <datalist id="tech-list">{% for t in techniciens.split(',') if t.strip() %}<option value="{{ t.strip() }}">{% endfor %}</datalist>
+        </div>
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Urgence</label>
+          <select name="urgence" class="form-select form-select-sm">
+            {% for k, l in urgences %}<option value="{{ k }}" {% if d and d.urgence == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><span class="num">2</span>Demandeur</div>
+      <div class="card-body row g-2">
+        <div class="col-12">
+          <label class="form-label small fw-semibold">Client existant</label>
+          <select name="client_id" id="clientSel" class="form-select form-select-sm">
+            <option value="">— Nouveau prospect (pas encore client) —</option>
+            {% for c in clients %}
+            <option value="{{ c.id }}" data-nom="{{ c.nom_complet }}" data-societe="{{ c.societe or '' }}"
+                    data-tel="{{ c.telephone or '' }}" data-email="{{ c.email or '' }}" data-adresse="{{ c.adresse or '' }}"
+                    data-cp="{{ c.code_postal or '' }}" data-ville="{{ c.ville or '' }}"
+                    {% if d and d.client_id == c.id %}selected{% endif %}>{{ c.nom_affichage }}{% if c.ville %} — {{ c.ville }}{% endif %}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text">Choisir un client remplit ses coordonnées. Pour un prospect, la fiche client se créera en un clic ensuite.</div>
+        </div>
+        <div class="col-sm-6"><label class="form-label small fw-semibold">Nom du contact</label>
+          <input type="text" name="contact_nom" id="f-nom" class="form-control form-control-sm" value="{{ d.contact_nom or '' if d else '' }}" required></div>
+        <div class="col-sm-6"><label class="form-label small fw-semibold">Fonction</label>
+          <input type="text" name="contact_fonction" class="form-control form-control-sm" placeholder="Gérant, gardien, responsable qualité…" value="{{ d.contact_fonction or '' if d else '' }}"></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Société / organisme</label>
+          <input type="text" name="societe" id="f-societe" class="form-control form-control-sm" value="{{ d.societe or '' if d else '' }}"></div>
+        <div class="col-sm-6"><label class="form-label small fw-semibold">Téléphone</label>
+          <input type="tel" name="telephone" id="f-tel" class="form-control form-control-sm" value="{{ d.telephone or '' if d else '' }}"></div>
+        <div class="col-sm-6"><label class="form-label small fw-semibold">E-mail</label>
+          <input type="email" name="email" id="f-email" class="form-control form-control-sm" value="{{ d.email or '' if d else '' }}"></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Adresse</label>
+          <input type="text" name="adresse" id="f-adresse" class="form-control form-control-sm" value="{{ d.adresse or '' if d else '' }}"></div>
+        <div class="col-4"><label class="form-label small fw-semibold">Code postal</label>
+          <input type="text" name="code_postal" id="f-cp" class="form-control form-control-sm" value="{{ d.code_postal or '' if d else '' }}"></div>
+        <div class="col-8"><label class="form-label small fw-semibold">Ville</label>
+          <input type="text" name="ville" id="f-ville" class="form-control form-control-sm" value="{{ d.ville or '' if d else '' }}"></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Lieu(x) d'intervention <span class="text-muted fw-normal">(si différent)</span></label>
+          <textarea name="adresse_site" class="form-control form-control-sm" rows="2" placeholder="Adresse du site, bâtiment, logement…">{{ d.adresse_site or '' if d else '' }}</textarea></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card mb-3">
+      <div class="card-header"><span class="num">3</span>Nuisibles signalés et demande</div>
+      <div class="card-body">
+        <div class="row g-2 mb-2">
+          {% for key, label in nuisibles_types %}
+          {% set n = nd.get(key) %}
+          <div class="col-12">
+            <div class="nuis-chip {% if n %}active{% endif %}" id="nc-{{ key }}">
+              <div class="form-check m-0">
+                <input class="form-check-input" type="checkbox" name="nuis_{{ key }}" id="n-{{ key }}" {% if n %}checked{% endif %}
+                       onchange="document.getElementById('nc-{{ key }}').classList.toggle('active', this.checked)">
+                <label class="form-check-label fw-semibold small" for="n-{{ key }}">{{ label }}</label>
+              </div>
+              <div class="nuis-detail gap-2 mt-2">
+                <select name="nuis_{{ key }}_niveau" class="form-select form-select-sm" style="max-width:140px" title="Niveau estimé">
+                  {% for v, l in niveaux %}<option value="{{ v }}" {% if n and n.niveau == v %}selected{% endif %}>{{ l if v else 'Niveau ?' }}</option>{% endfor %}
+                </select>
+                <input type="text" name="nuis_{{ key }}_zones" class="form-control form-control-sm"
+                       placeholder="Où ? (cave, cuisine, jardin…)" value="{{ n.zones if n else '' }}">
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        <label class="form-label small fw-semibold">Demande exprimée par le client</label>
+        <textarea name="description" class="form-control form-control-sm mb-2" rows="3"
+                  placeholder="Ce que le client a constaté et ce qu'il attend…">{{ d.description or '' if d else '' }}</textarea>
+        <label class="form-label small fw-semibold">Type de contrat envisagé</label>
+        <select name="contrat_envisage" class="form-select form-select-sm">
+          {% for k, l in contrats %}<option value="{{ k }}" {% if (d and d.contrat_envisage == k) or (not d and k == 'a_definir') %}selected{% endif %}>{{ l }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><span class="num">4</span>Contexte du site</div>
+      <div class="card-body row g-2">
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Type de client</label>
+          <select name="type_client" class="form-select form-select-sm">
+            {% for k, l in types_client %}<option value="{{ k }}" {% if d and d.type_client == k %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-sm-6"><label class="form-label small fw-semibold">Activité</label>
+          <input type="text" name="activite" class="form-control form-control-sm" placeholder="Boulangerie, résidence 40 logements…" value="{{ d.activite or '' if d else '' }}"></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Exigences réglementaires / cahier des charges</label>
+          <input type="text" name="exigences" class="form-control form-control-sm" list="exig-list" placeholder="HACCP, IFS / BRC, cahier des charges bailleur…" value="{{ d.exigences or '' if d else '' }}">
+          <datalist id="exig-list"><option value="HACCP (paquet hygiène)"><option value="IFS / BRC"><option value="Cahier des charges du donneur d'ordre"><option value="Établissement recevant du public"><option value="Aucune exigence particulière"></datalist></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Spécificités du site</label>
+          <textarea name="specificites_site" class="form-control form-control-sm" rows="2" placeholder="Accès, horaires, clés, animaux domestiques, enfants, denrées…">{{ d.specificites_site or '' if d else '' }}</textarea></div>
+        <div class="col-12"><label class="form-label small fw-semibold">Risques (client, tiers, environnement)</label>
+          <textarea name="risques" class="form-control form-control-sm" rows="2" placeholder="Personnes vulnérables, animaux non cibles, cours d'eau, zone alimentaire…">{{ d.risques or '' if d else '' }}</textarea></div>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><span class="num">5</span>Suite</div>
+      <div class="card-body row g-2">
+        <div class="col-sm-6">
+          <label class="form-label small fw-semibold">Statut</label>
+          <select name="statut" class="form-select form-select-sm">
+            {% for k, l, c in statuts %}<option value="{{ k }}" {% if (d and d.statut == k) or (not d and k == 'a_traiter') %}selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="col-12"><label class="form-label small fw-semibold">Commentaires</label>
+          <textarea name="commentaires" class="form-control form-control-sm" rows="2">{{ d.commentaires or '' if d else '' }}</textarea></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="d-flex gap-2 justify-content-end mb-4">
+  <a href="{{ url_for('demande_detail', id=d.id) if d and d.id else url_for('demandes_liste') }}" class="btn btn-outline-secondary">Annuler</a>
+  <button type="submit" class="btn btn-primary"><i class="bi bi-check2 me-1"></i>Enregistrer la demande</button>
+</div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function(){
+  var sel = document.getElementById('clientSel');
+  if (!sel) return;
+  var champs = {nom:'f-nom', societe:'f-societe', tel:'f-tel', email:'f-email', adresse:'f-adresse', cp:'f-cp', ville:'f-ville'};
+  sel.addEventListener('change', function(){
+    var o = sel.options[sel.selectedIndex];
+    if (!o.value) return;
+    Object.keys(champs).forEach(function(k){
+      var el = document.getElementById(champs[k]);
+      if (el && o.dataset[k]) el.value = o.dataset[k];
+    });
+  });
+})();
+</script>
+{% endblock %}
