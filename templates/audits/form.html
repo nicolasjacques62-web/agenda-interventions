@@ -19,6 +19,12 @@
 
 {% block content %}
 <form method="POST">
+{% if demande %}
+<input type="hidden" name="demande_id" value="{{ demande.id }}">
+<div class="alert alert-info py-2 small"><i class="bi bi-telephone-inbound me-1"></i>
+  Diagnostic suite à la demande <a href="{{ url_for('demande_detail', id=demande.id) }}" class="fw-semibold">{{ demande.reference }}</a>
+  du {{ demande.date_contact.strftime('%d/%m/%Y') }} : type de site et nuisibles signalés sont déjà repris ci-dessous (à vérifier sur place).</div>
+{% endif %}
   <div class="row g-3">
     <div class="col-lg-8">
 
@@ -92,7 +98,8 @@
           <!-- Nuisibles par espèce -->
           <div class="fw-semibold small mb-2">Nuisibles détectés sur site</div>
           {% set nuis_dict = {} %}
-          {% if audit %}{% for n in audit.nuisibles %}{% set _ = nuis_dict.update({n.type: n}) %}{% endfor %}{% endif %}
+          {% if audit %}{% for n in audit.nuisibles %}{% set _ = nuis_dict.update({n.type: n}) %}{% endfor %}
+          {% elif prefill_nuisibles %}{% for n in prefill_nuisibles %}{% set _ = nuis_dict.update({n.type: n}) %}{% endfor %}{% endif %}
 
           {% for key, label in nuisibles_types %}
           {% set n = nuis_dict.get(key, {}) %}
