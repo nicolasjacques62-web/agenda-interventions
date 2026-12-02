@@ -210,7 +210,16 @@
           {% for i in passes %}
           <tr>
             <td class="small">{{ i.date_planifiee.strftime('%d/%m/%Y') }}</td>
-            <td class="small">{{ i.type_intervention or i.titre }}</td>
+            <td class="small">{{ i.type_intervention or i.titre }}
+              {% if i.bon and i.bon.statut in ['finalise','envoye','signe'] and i.bon.a_resultat %}
+              <div class="text-muted" style="font-size:.75rem">
+                {% if i.bon.efficacite %}<span class="badge bg-{{ i.bon.efficacite_couleur }}">{{ i.bon.efficacite_label }}</span>{% endif %}
+                {% if i.bon.delai_rentree %} Délai de rentrée : {{ i.bon.delai_rentree_label }}.{% endif %}
+                {% if i.bon.postes %} {{ i.bon.postes_resume }}.{% endif %}
+                {% if i.bon.prochaine_visite %} Prochaine visite recommandée : {{ i.bon.prochaine_visite.strftime('%d/%m/%Y') }}.{% endif %}
+              </div>
+              {% endif %}
+            </td>
             <td class="small text-muted" style="max-width:180px" title="{{ i.adresse or '' }}">{{ (i.adresse | truncate(30)) if i.adresse else '—' }}</td>
             <td class="small text-muted">{{ i.technicien or '—' }}</td>
             <td><span class="badge badge-{{ i.statut }}">{{ i.statut_label }}</span></td>
