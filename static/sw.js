@@ -38,22 +38,10 @@ self.addEventListener('fetch', event => {
   // On ne gère que les GET
   if (req.method !== 'GET') return;
 
-  // Ressources CDN externes (Bootstrap, icônes) → cache-first
-  if (url.hostname !== self.location.hostname) {
-    event.respondWith(
-      caches.match(req).then(cached => {
-        if (cached) return cached;
-        return fetch(req).then(resp => {
-          if (resp && resp.ok) {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, clone));
-          }
-          return resp;
-        }).catch(() => cached || new Response('', { status: 503 }));
-      })
-    );
-    return;
-  }
+  // Ressources externes (ex. lecteur PDF pdf.js sur cdn.jsdelivr.net) : laissées
+  // au navigateur. Le Service Worker hérite de la politique de sécurité (CSP) du
+  // site, qui lui interdit de les télécharger lui-même (→ erreur 503).
+  if (url.hostname !== self.location.hostname) return;
 
   // Fichiers statiques du projet → cache-first
   if (url.pathname.startsWith('/static/')) {
