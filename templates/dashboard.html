@@ -56,6 +56,24 @@
   </div>
 </div>
 
+{% if alertes_nexio %}
+<div class="card mb-4 border-danger">
+  <div class="card-header bg-danger bg-opacity-10 d-flex align-items-center gap-2">
+    <i class="bi bi-hourglass-split text-danger fs-5"></i>
+    <span class="fw-semibold">Engagements Nexio à réaliser sous {{ 3 }} jours</span>
+    <span class="badge bg-danger">{{ alertes_nexio|length }}</span>
+  </div>
+  <div class="list-group list-group-flush">
+    {% for i in alertes_nexio %}{% set j = (i.nexio_fin_prevue - today).days %}
+    <a href="{{ url_for('intervention_detail', id=i.id) }}" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><span class="badge me-2" style="background:#5b6b2f">NEXIO {{ i.nexio_ref }}</span>{{ i.type_intervention or i.titre }} — <span class="text-muted">{{ i.adresse or '' }}</span></span>
+      <span class="small">RDV {{ i.date_planifiee.strftime('%d/%m %H:%M') }} ·
+        <b class="{% if j < 0 or i.date_planifiee.date() > i.nexio_fin_prevue %}text-danger{% endif %}">avant le {{ i.nexio_fin_prevue.strftime('%d/%m') }}{% if j < 0 %} (dépassé){% endif %}</b></span>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
 {% if alertes_suivi %}
 <div class="card mb-4 border-warning">
   <div class="card-header bg-warning bg-opacity-25 d-flex align-items-center gap-2">
