@@ -165,6 +165,32 @@
       </div>
     </div>
 
+    {% if bon.a_resultat %}
+    <div class="card mb-3">
+      <div class="card-header"><i class="bi bi-clipboard-check me-2"></i>Résultat de la visite</div>
+      <div class="card-body">
+        <div class="row g-2 small mb-2">
+          {% if bon.type_visite %}<div class="col-sm-6"><span class="text-muted">Type de visite :</span> {{ bon.type_visite_label }}</div>{% endif %}
+          {% if bon.efficacite %}<div class="col-sm-6"><span class="text-muted">Efficacité :</span> <span class="badge bg-{{ bon.efficacite_couleur }}">{{ bon.efficacite_label }}</span></div>{% endif %}
+          {% if bon.efficacite_commentaire %}<div class="col-12">{{ bon.efficacite_commentaire }}</div>{% endif %}
+          {% if bon.delai_rentree %}<div class="col-sm-6"><span class="text-muted">Délai de rentrée :</span> {{ bon.delai_rentree_label }}</div>{% endif %}
+          {% if bon.prochaine_visite %}<div class="col-sm-6"><span class="text-muted">Prochaine visite recommandée :</span> {{ bon.prochaine_visite.strftime('%d/%m/%Y') }}</div>{% endif %}
+        </div>
+        {% if bon.postes %}
+        <div class="small fw-semibold mb-1">{{ bon.postes_resume }}</div>
+        {% set et = dict(poste_etats) %}{% set ac = dict(poste_actions) %}
+        <div class="table-responsive"><table class="table table-sm mb-0 small">
+          <thead class="table-light"><tr><th>N°</th><th>Emplacement</th><th>État</th><th>Action</th><th>Remarque</th></tr></thead>
+          <tbody>{% for x in bon.postes %}
+            <tr class="{{ {'partiel':'table-warning','total':'table-danger','capture':'table-danger','disparu':'table-secondary','abime':'table-secondary'}.get(x.etat,'') }}">
+              <td>{{ x.num }}</td><td>{{ x.emplacement }}</td><td>{{ et.get(x.etat, x.etat) }}</td><td>{{ ac.get(x.action, x.action) }}</td><td>{{ x.remarque }}</td></tr>
+          {% endfor %}</tbody>
+        </table></div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
     {% if bon.recommandations %}
     <div class="card mb-3">
       <div class="card-header"><i class="bi bi-lightbulb me-2"></i>Recommandations</div>
