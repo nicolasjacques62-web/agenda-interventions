@@ -1,4 +1,4 @@
-import os, uuid, io, csv, json, threading, time, base64, urllib.request, urllib.error, urllib.parse, secrets
+import os, re, uuid, io, csv, json, threading, time, base64, urllib.request, urllib.error, urllib.parse, secrets
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from functools import wraps
@@ -310,6 +310,14 @@ class Intervention(db.Model):
     # pour affichage d'un badge "2e passage" / "3e passage" dans les listes.
     numero_passage = db.Column(db.Integer, default=1)
     intervention_origine_id = db.Column(db.Integer, db.ForeignKey('interventions.id'))
+    # Engagement Nexio (portail fournisseurs AMSOM) importé depuis l'export CSV
+    nexio_ref         = db.Column(db.String(30), index=True)   # ex. « 2026 28805 »
+    nexio_etat        = db.Column(db.String(40))               # Pris en charge, Exécuté, Facturé…
+    nexio_delai       = db.Column(db.String(40))               # délai d'exécution (texte Nexio)
+    nexio_fin_prevue  = db.Column(db.Date)                     # date limite d'exécution
+    nexio_montant_ht  = db.Column(db.Float)
+    nexio_locataire   = db.Column(db.String(120))
+    nexio_maj_at      = db.Column(db.DateTime)                 # dernier import ayant touché la fiche
     bon = db.relationship('BonIntervention', backref='intervention', uselist=False,
                           cascade='all, delete-orphan')
     portal_contact = db.relationship('PortalContact', backref='interventions')
@@ -2664,6 +2672,308 @@ def visionneuse():
     return render_template('visionneuse.html', src=src, titre=titre)
 
 
+# ══════════════════════════════════════════════════════════════
+#  IMPORT DES ENGAGEMENTS NEXIO (portail fournisseurs AMSOM)
+#  Nexio → Liste des engagements → bouton CSV. Le fichier est lu,
+#  prévisualisé, puis chaque engagement coché devient (ou met à jour)
+#  une intervention, sans jamais créer de doublon (clé : référence Nexio).
+# ══════════════════════════════════════════════════════════════
+
+NEXIO_URL_ENGAGEMENTS = 'https://nexio.amsom-habitat.fr/engagements'
+NEXIO_ETATS_ANNULATION = ('annulation acceptee', 'annulation automatique')
+NEXIO_ALERTE_JOURS = 3   # alerte tableau de bord : échéance dans moins de N jours
+
+def _nexio_norm(s):
+    """Minuscule, sans accents ni ponctuation superflue — pour comparer les en-têtes."""
+    import unicodedata
+    s = unicodedata.normalize('NFKD', str(s or '')).encode('ascii', 'ignore').decode()
+    return ' '.join(re.sub(r"[^a-z0-9]+", ' ', s.lower()).split())
+
+_NEXIO_COLONNES = {
+    'ref':        ('reference', 'ref', 'n engagement', 'numero', 'engagement'),
+    'etat':       ('etat', 'statut'),
+    'descriptif': ('descriptif', 'description', 'libelle', 'prestation'),
+    'commune':    ('commune', 'ville'),
+    'adresse':    ('adresse',),
+    'delai':      ('delai d execution', 'delai'),
+    'debut':      ('debut prevue', 'debut prevu', 'date debut', 'debut'),
+    'fin':        ('fin prevue', 'fin prevu', 'date fin', 'fin'),
+    'montant':    ('montant ht', 'montant'),
+    'locataire':  ('locataire', 'occupant'),
+    'message':    ('dernier message', 'message'),
+}
+
+def _nexio_date(s):
+    s = (s or '').strip()
+    for fmt in ('%d/%m/%Y', '%d/%m/%Y %H:%M', '%d/%m/%Y %H:%M:%S', '%Y-%m-%d', '%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%d/%m/%y'):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+def _nexio_montant(s):
+    s = (s or '').replace('€', '').replace('\xa0', '').replace(' ', '').replace(' ', '').strip()
+    if not s:
+        return None
+    if ',' in s and '.' in s:          # 1.234,56
+        s = s.replace('.', '').replace(',', '.')
+    else:
+        s = s.replace(',', '.')
+    try:
+        return round(float(s), 2)
+    except ValueError:
+        return None
+
+def _nexio_type(descriptif):
+    d = _nexio_norm(descriptif)
+    if 'pigeon' in d:                         return 'Dépigeonnage'
+    if 'derat' in d or 'rongeur' in d:        return 'Dératisation'
+    if 'desinsect' in d or 'blatte' in d or 'cafard' in d or 'punaise' in d or 'insecte' in d:
+        return 'Désinsectisation'
+    if 'desinfect' in d:                      return 'Désinfection'
+    return (descriptif or '').strip().capitalize() or 'Intervention Nexio'
+
+def _nexio_lire_csv(data):
+    """Lit l'export CSV de Nexio (encodage et séparateur détectés). Renvoie
+    (lignes, erreur). Chaque ligne est un dict normalisé."""
+    import csv
+    texte = None
+    for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
+        try:
+            texte = data.decode(enc); break
+        except UnicodeDecodeError:
+            continue
+    if not texte or not texte.strip():
+        return [], "Fichier vide ou illisible."
+    premiere = texte.splitlines()[0]
+    sep = max([';', ',', '\t'], key=lambda c: premiere.count(c))
+    lecteur = csv.reader(io.StringIO(texte), delimiter=sep)
+    lignes_brutes = [l for l in lecteur if any((c or '').strip() for c in l)]
+    if len(lignes_brutes) < 2:
+        return [], "Aucun engagement trouvé dans le fichier."
+    entetes = [_nexio_norm(h) for h in lignes_brutes[0]]
+    index = {}
+    for cle, alias in _NEXIO_COLONNES.items():
+        for a in alias:                       # correspondance exacte d'abord
+            if a in entetes:
+                index[cle] = entetes.index(a); break
+        if cle not in index:                  # puis « commence par »
+            for i, h in enumerate(entetes):
+                if any(h.startswith(a) for a in alias) and i not in index.values():
+                    index[cle] = i; break
+    if 'ref' not in index:
+        return [], ("Colonne « Référence » introuvable : est-ce bien l'export CSV de la "
+                    "liste des engagements Nexio ?")
+    lignes = []
+    for brute in lignes_brutes[1:]:
+        val = lambda k: (brute[index[k]].strip() if k in index and index[k] < len(brute) else '')
+        ref = ' '.join(val('ref').split())
+        if not ref:
+            continue
+        lignes.append({
+            'ref': ref,
+            'etat': val('etat'),
+            'descriptif': val('descriptif'),
+            'commune': val('commune'),
+            'adresse': val('adresse'),
+            'delai': val('delai'),
+            'debut': _nexio_date(val('debut')),
+            'fin': _nexio_date(val('fin')),
+            'montant': _nexio_montant(val('montant')),
+            'locataire': val('locataire'),
+            'message': val('message'),
+        })
+    return lignes, None
+
+def _nexio_casse(txt):
+    """« 6 PLAINE DU MOULIN SAINT MARTIN » → « 6 Plaine du Moulin Saint Martin »."""
+    petits = {'de', 'du', 'des', 'la', 'le', 'les', 'et', 'en', 'sur', 'sous', 'aux', 'au', 'a'}
+    mots = []
+    for k, m in enumerate(txt.lower().split()):
+        if k and m in petits:
+            mots.append(m)
+        elif m[:2] in ("d'", "l'") and len(m) > 2:
+            mots.append(m[:2] + m[2:].capitalize())
+        else:
+            mots.append('-'.join(x.capitalize() for x in m.split('-')))
+    return ' '.join(mots)
+
+def _nexio_adresse(l):
+    rue = _nexio_casse(l['adresse']) if l['adresse'].isupper() else l['adresse']
+    return ', '.join(p for p in [rue, l['commune'].upper()] if p)
+
+def _nexio_proposer_date(l):
+    """Date/heure proposée pour un nouvel engagement : un jour ouvré entre le
+    début prévu (au plus tôt demain) et la fin prévue, en privilégiant un jour où
+    une intervention est déjà planifiée dans la même commune. L'heure suit le
+    dernier RDV de ce jour-là, sinon 9h00. Renvoie (datetime, raison)."""
+    demain = datetime.now().date() + timedelta(days=1)
+    debut = max(l['debut'] or demain, demain)
+    fin = l['fin'] if l['fin'] and l['fin'] >= debut else debut + timedelta(days=14)
+    commune = _nexio_norm(l['commune'])
+    if commune:
+        q = (Intervention.query.options(joinedload(Intervention.client))
+             .filter(Intervention.date_planifiee >= datetime.combine(debut, datetime.min.time()),
+                     Intervention.date_planifiee < datetime.combine(fin + timedelta(days=1), datetime.min.time()),
+                     Intervention.statut.in_(['planifiee', 'en_cours']))
+             .order_by(Intervention.date_planifiee).all())
+        par_jour = {}
+        for i in q:
+            lieu = _nexio_norm((i.adresse or '') + ' ' + ((i.client.ville or '') if i.client else ''))
+            if commune and re.search(r'\b' + re.escape(commune) + r'\b', lieu) and i.date_planifiee.weekday() < 6:
+                par_jour.setdefault(i.date_planifiee.date(), []).append(i)
+        if par_jour:
+            jour = min(par_jour)
+            der = max(par_jour[jour], key=lambda i: i.date_planifiee)
+            h = der.date_planifiee + timedelta(minutes=(der.duree_estimee or 60))
+            if h.hour >= 18:
+                h = h.replace(hour=17, minute=0)
+            return h.replace(second=0, microsecond=0), f"tournée déjà prévue à {_nexio_casse(l['commune'])} ce jour-là"
+    jour = debut
+    while jour.weekday() >= 5:
+        jour += timedelta(days=1)
+    return datetime.combine(jour, datetime.min.time()).replace(hour=9), ''
+
+def _nexio_existante(ref):
+    return (Intervention.query.filter(Intervention.nexio_ref == ref).first()
+            or Intervention.query.filter(Intervention.numero_bon_commande == ref).first())
+
+def _nexio_appliquer(i, l):
+    i.nexio_ref = l['ref']
+    i.numero_bon_commande = i.numero_bon_commande or l['ref']
+    i.nexio_etat = l['etat'] or i.nexio_etat
+    i.nexio_delai = l['delai'] or i.nexio_delai
+    i.nexio_fin_prevue = l['fin'] or i.nexio_fin_prevue
+    i.nexio_montant_ht = l['montant'] if l['montant'] is not None else i.nexio_montant_ht
+    i.nexio_locataire = l['locataire'] or i.nexio_locataire
+    i.nexio_maj_at = datetime.utcnow()
+
+@app.route('/nexio/import', methods=['GET', 'POST'])
+@login_required
+def nexio_import():
+    """Étape 1 (GET) : dépôt du CSV. Étape 2 (POST + fichier) : aperçu.
+    Étape 3 (POST action=valider) : création / mise à jour des interventions."""
+    clients = Client.query.filter_by(actif=True).order_by(Client.nom).all()
+    client_amsom = next((c for c in clients if _est_client_amsom(c)), None)
+    techniciens = [t.strip() for t in (get_param('techniciens', '') or '').split(',') if t.strip()]
+    dernier = db.session.query(db.func.max(Intervention.nexio_maj_at)).scalar()
+
+    if request.method == 'POST' and request.form.get('action') == 'valider':
+        client = Client.query.get_or_404(int(request.form['client_id']))
+        tech_defaut = request.form.get('technicien', '').strip()
+        notifier = request.form.get('notifier') == '1'
+        try:
+            lignes = json.loads(request.form.get('lignes_json') or '[]')
+        except ValueError:
+            lignes = []
+        choisies = set(request.form.getlist('choisir'))
+        crees, maj, annulees = [], 0, 0
+        for l in lignes:
+            if l['ref'] not in choisies:
+                continue
+            l['debut'] = _nexio_date(l.get('debut')); l['fin'] = _nexio_date(l.get('fin'))
+            i = _nexio_existante(l['ref'])
+            annul = _nexio_norm(l['etat']) in NEXIO_ETATS_ANNULATION
+            if i:
+                _nexio_appliquer(i, l)
+                if annul and i.statut == 'planifiee':
+                    i.statut = 'annulee'; annulees += 1
+                else:
+                    maj += 1
+                continue
+            if annul:
+                continue
+            try:
+                dp = datetime.strptime(request.form.get('date_' + l['ref'], ''), '%Y-%m-%dT%H:%M')
+            except ValueError:
+                dp, _ = _nexio_proposer_date(l)
+            type_i = _nexio_type(l['descriptif'])
+            notes = [f"Engagement Nexio {l['ref']} — {l['descriptif']}".strip(' —')]
+            if l['delai']: notes.append(f"Délai d'exécution : {l['delai']}")
+            if l['fin']: notes.append(f"Fin prévue : {l['fin'].strftime('%d/%m/%Y')}")
+            if l['locataire']: notes.append(f"Locataire : {l['locataire']}")
+            if l['message']: notes.append(f"Dernier message Nexio : {l['message']}")
+            i = Intervention(
+                reference=next_ref(Intervention, 'INT'),
+                client_id=client.id,
+                titre=f"{type_i} — {_nexio_casse(l['commune'])}" if l['commune'] else type_i,
+                description=l['descriptif'] or None,
+                type_intervention=type_i,
+                date_planifiee=dp,
+                duree_estimee=60,
+                technicien=request.form.get('tech_' + l['ref'], '').strip() or tech_defaut,
+                adresse=_nexio_adresse(l),
+                statut='planifiee',
+                notes='\n'.join(notes),
+            )
+            _nexio_appliquer(i, l)
+            db.session.add(i)
+            db.session.flush()      # référence INT suivante calculée sur la base à jour
+            crees.append(i)
+        db.session.commit()
+        for i in crees:
+            _outlook_sync_intervention(i.id)
+            if notifier:
+                lien_p = url_for('portail_access', token=client.access_token, _external=True) if client.access_token else None
+                _notif_async(client.id,
+                    f"Nouveau rendez-vous planifié le {i.date_planifiee.strftime('%d/%m/%Y')}",
+                    "Nouveau rendez-vous",
+                    f"Engagement {i.nexio_ref} planifié le {i.date_planifiee.strftime('%d/%m/%Y à %H:%M')}\n"
+                    f"Adresse : {i.adresse}", lien_p)
+        msg = f"Import Nexio : {len(crees)} intervention(s) créée(s), {maj} mise(s) à jour"
+        if annulees:
+            msg += f", {annulees} annulée(s) (annulation Nexio)"
+        flash(msg + '.', 'success')
+        return redirect(url_for('nexio_import'))
+
+    apercu, erreur = None, None
+    if request.method == 'POST':
+        f = request.files.get('fichier')
+        if not f or not f.filename:
+            erreur = "Choisissez le fichier CSV exporté depuis Nexio."
+        else:
+            data = f.read(5 * 1024 * 1024 + 1)
+            if len(data) > 5 * 1024 * 1024:
+                erreur = "Fichier trop lourd (5 Mo maximum)."
+            else:
+                lignes, erreur = _nexio_lire_csv(data)
+                if not erreur:
+                    apercu = []
+                    for l in lignes:
+                        i = _nexio_existante(l['ref'])
+                        annul = _nexio_norm(l['etat']) in NEXIO_ETATS_ANNULATION
+                        if i:
+                            change = any([
+                                (l['etat'] or None) != (i.nexio_etat or None),
+                                l['fin'] and l['fin'] != i.nexio_fin_prevue,
+                                l['montant'] is not None and l['montant'] != i.nexio_montant_ht,
+                            ])
+                            statut = 'annuler' if (annul and i.statut == 'planifiee') else ('maj' if change else 'inchange')
+                            date_prop, raison = i.date_planifiee, ''
+                        else:
+                            statut = 'annule_nexio' if annul else 'nouveau'
+                            date_prop, raison = _nexio_proposer_date(l)
+                        apercu.append({'l': l, 'inter': i, 'statut': statut,
+                                       'date_prop': date_prop, 'raison': raison,
+                                       'adresse': _nexio_adresse(l), 'type': _nexio_type(l['descriptif'])})
+                    if not apercu:
+                        erreur = "Aucun engagement trouvé dans le fichier."
+        if apercu:
+            lignes_json = json.dumps([dict(a['l'], debut=a['l']['debut'].isoformat() if a['l']['debut'] else '',
+                                          fin=a['l']['fin'].isoformat() if a['l']['fin'] else '')
+                                     for a in apercu], ensure_ascii=False)
+            compte = {k: sum(1 for a in apercu if a['statut'] == k)
+                      for k in ('nouveau', 'maj', 'inchange', 'annuler', 'annule_nexio')}
+            return render_template('nexio/import.html', apercu=apercu, lignes_json=lignes_json,
+                                   compte=compte, clients=clients, client_amsom=client_amsom,
+                                   techniciens=techniciens, dernier=dernier,
+                                   nom_fichier=f.filename, nexio_url=NEXIO_URL_ENGAGEMENTS)
+    return render_template('nexio/import.html', apercu=None, erreur=erreur, clients=clients,
+                           client_amsom=client_amsom, techniciens=techniciens, dernier=dernier,
+                           nexio_url=NEXIO_URL_ENGAGEMENTS)
+
+
 @app.route('/offline')
 def offline_page():
     """Page de fallback quand l'utilisateur est hors-ligne."""
@@ -2841,7 +3151,15 @@ def dashboard():
         if points:
             alertes_suivi.append({'intervention': i, 'points': points})
 
+    # Engagements Nexio (AMSOM) dont la date limite approche ou est dépassée
+    alertes_nexio = (Intervention.query.options(joinedload(Intervention.client))
+                     .filter(Intervention.nexio_fin_prevue.isnot(None),
+                             Intervention.nexio_fin_prevue <= today + timedelta(days=NEXIO_ALERTE_JOURS),
+                             Intervention.statut.in_(['planifiee', 'en_cours']))
+                     .order_by(Intervention.nexio_fin_prevue).all())
+
     return render_template('dashboard.html', stats=stats, prochaines=prochaines,
+                           alertes_nexio=alertes_nexio, today=today,
                            alertes_suivi=alertes_suivi)
 
 # ─── CLIENTS ──────────────────────────────────────────────────────────────────
@@ -3736,7 +4054,7 @@ def intervention_nouvelle():
 @login_required
 def intervention_detail(id):
     i = Intervention.query.get_or_404(id)
-    return render_template('interventions/detail.html', intervention=i)
+    return render_template('interventions/detail.html', intervention=i, today=datetime.now().date())
 
 @app.route('/interventions/<int:id>/modifier', methods=['GET', 'POST'])
 @login_required
@@ -6146,6 +6464,14 @@ def init_db():
             "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS numero_passage INTEGER DEFAULT 1",
             "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS intervention_origine_id INTEGER REFERENCES interventions(id)",
             "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS outlook_event_id VARCHAR(300)",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_ref VARCHAR(30)",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_etat VARCHAR(40)",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_delai VARCHAR(40)",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_fin_prevue DATE",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_montant_ht FLOAT",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_locataire VARCHAR(120)",
+            "ALTER TABLE interventions ADD COLUMN IF NOT EXISTS nexio_maj_at TIMESTAMP",
+            "CREATE INDEX IF NOT EXISTS ix_interventions_nexio_ref ON interventions (nexio_ref)",
             """CREATE TABLE IF NOT EXISTS outlook_events (
                 id SERIAL PRIMARY KEY,
                 outlook_id VARCHAR(300) UNIQUE NOT NULL,
