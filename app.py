@@ -1,4 +1,4 @@
-import os, uuid, io, csv, json, threading, time, base64, urllib.request, urllib.error, urllib.parse, secrets
+import os, re, uuid, io, csv, json, threading, time, base64, urllib.request, urllib.error, urllib.parse, secrets
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from functools import wraps
@@ -3612,6 +3612,102 @@ def agenda_calendrier_suivi():
         'jours': resultat, 'suggestions': suggestions[:6],
     })
 
+def _adr_norm(s):
+    """Adresse normalisée pour la recherche : minuscules, sans accents ni
+    ponctuation, abréviations courantes développées (r. → rue, bd → boulevard…)."""
+    import unicodedata
+    s = unicodedata.normalize('NFKD', str(s or '')).encode('ascii', 'ignore').decode().lower()
+    s = re.sub(r"[^a-z0-9]+", ' ', s)
+    abr = {'r': 'rue', 'av': 'avenue', 'ave': 'avenue', 'bd': 'boulevard', 'bld': 'boulevard',
+           'bvd': 'boulevard', 'pl': 'place', 'imp': 'impasse', 'all': 'allee', 'che': 'chemin',
+           'ch': 'chemin', 'rte': 'route', 'sq': 'square', 'res': 'residence', 'st': 'saint', 'ste': 'sainte'}
+    return ' '.join(abr.get(m, m) for m in s.split())
+
+RECHERCHE_ADRESSE_MAX = 15   # nombre maximum d'adresses différentes renvoyées
+
+@app.route('/agenda/api/recherche-adresse')
+@login_required
+def agenda_recherche_adresse():
+    """Recherche par adresse (agenda) : pour chaque adresse correspondante, le
+    dernier passage effectué, le prochain RDV programmé (ou, s'il n'y en a pas,
+    une date conseillée et un lien pour le programmer) et l'historique récent.
+    L'adresse prise en compte est celle du site d'intervention, sinon celle de la
+    fiche client. La recherche ignore majuscules, accents et abréviations."""
+    q = _adr_norm(request.args.get('q', ''))
+    mots = [m for m in q.split() if len(m) >= 2 or m.isdigit()]
+    if not mots or len(q) < 3:
+        return jsonify({'resultats': []})
+    # Pré-filtre SQL sur le mot le plus discriminant, puis filtre exact en Python
+    cle = max(mots, key=lambda m: (not m.isdigit(), len(m)))
+    motif = f'%{cle}%'
+    candidats = (Intervention.query.options(joinedload(Intervention.client), joinedload(Intervention.bon))
+                 .outerjoin(Client, Intervention.client_id == Client.id)
+                 .filter(Intervention.statut != 'annulee')
+                 .filter(db.or_(Intervention.adresse.ilike(motif), Client.adresse.ilike(motif),
+                                Client.ville.ilike(motif)))
+                 .order_by(Intervention.date_planifiee.desc()).limit(3000).all())
+    groupes = OrderedDict()
+    for i in candidats:
+        adr = i.adresse or (_adresse_client(i.client) if i.client else '')
+        n = _adr_norm(adr)
+        if not adr or not all(re.search(r'(^| )' + re.escape(m), n) for m in mots):
+            continue
+        groupes.setdefault(n, {'adresse': adr, 'items': []})['items'].append(i)
+    maintenant = datetime.now()
+
+    def item(i):
+        return {'id': i.id, 'reference': i.reference,
+                'date': i.date_planifiee.strftime('%d/%m/%Y'), 'heure': i.date_planifiee.strftime('%H:%M'),
+                'titre': i.titre, 'type': i.type_intervention or '', 'technicien': i.technicien or '',
+                'statut': i.statut_label, 'client': i.client.nom_affichage if i.client else '',
+                'bon_id': i.bon.id if i.bon else None, 'bon_numero': i.bon.numero if i.bon else None,
+                'url': url_for('intervention_detail', id=i.id)}
+
+    resultats = []
+    for g in groupes.values():
+        its = sorted(g['items'], key=lambda i: i.date_planifiee)
+        passes = [i for i in its if i.date_planifiee <= maintenant]
+        futurs = [i for i in its if i.date_planifiee > maintenant and i.statut in ('planifiee', 'en_cours')]
+        dernier = passes[-1] if passes else None
+        prochain = futurs[0] if futurs else None
+        conseil = None
+        if not prochain and dernier:
+            # Date conseillée : cadence du contrat actif du client, sinon
+            # l'écart entre les deux derniers passages à cette adresse.
+            jours, source = None, ''
+            contrat = ContratClient.query.filter_by(client_id=dernier.client_id, actif=True).first()
+            if contrat and (contrat.passages_annuels or 0) > 0:
+                jours, source = round(365 / contrat.passages_annuels), f"contrat {contrat.passages_annuels} passage(s)/an"
+            elif len(passes) >= 2:
+                ecart = (passes[-1].date_planifiee - passes[-2].date_planifiee).days
+                if 7 <= ecart <= 400:
+                    jours, source = ecart, "même écart que les 2 derniers passages"
+            date_c = (dernier.date_planifiee + timedelta(days=jours)).date() if jours else None
+            if date_c and date_c <= maintenant.date():
+                date_c = maintenant.date() + timedelta(days=1)
+            params = {'modele': dernier.id}
+            if date_c:
+                params['date'] = date_c.isoformat()
+            conseil = {
+                'date': date_c.strftime('%d/%m/%Y') if date_c else None,
+                'source': source,
+                'url': url_for('intervention_nouvelle', **params),
+            }
+        resultats.append({
+            'adresse': g['adresse'],
+            'client': (dernier or prochain or its[-1]).client.nom_affichage if (dernier or prochain or its[-1]).client else '',
+            'total': len(its),
+            'dernier': item(dernier) if dernier else None,
+            'prochain': item(prochain) if prochain else None,
+            'conseil': conseil,
+            'historique': [item(i) for i in reversed(its[-20:])],
+            '_tri': its[-1].date_planifiee,
+        })
+    # Adresses avec l'activité la plus récente en premier, limitées à RECHERCHE_ADRESSE_MAX
+    resultats.sort(key=lambda r: r.pop('_tri'), reverse=True)
+    return jsonify({'resultats': resultats[:RECHERCHE_ADRESSE_MAX],
+                    'limite': len(resultats) > RECHERCHE_ADRESSE_MAX})
+
 @app.route('/interventions')
 @login_required
 def interventions_liste():
@@ -3727,10 +3823,25 @@ def intervention_nouvelle():
     contacts_map = _portal_contacts_map()
     note_id = request.args.get('note_id')
     note = NoteRapide.query.get(int(note_id)) if note_id else None
+    # Préremplissage « Programmer le prochain passage » depuis la recherche par
+    # adresse de l'agenda : ?modele=<id intervention> (&date=AAAA-MM-JJ facultatif)
+    pre = {}
+    modele = Intervention.query.get(request.args.get('modele', type=int) or 0)
+    if modele:
+        cid = cid or modele.client_id
+        pre = {'adresse': modele.adresse or _adresse_client(modele.client),
+               'titre': modele.titre, 'type_intervention': modele.type_intervention,
+               'technicien': modele.technicien, 'duree_estimee': modele.duree_estimee}
+        try:
+            d = datetime.strptime(request.args.get('date', ''), '%Y-%m-%d')
+            pre['date_planifiee'] = d.replace(hour=modele.date_planifiee.hour,
+                                             minute=modele.date_planifiee.minute).strftime('%Y-%m-%dT%H:%M')
+        except ValueError:
+            pass
     return render_template('interventions/create.html', intervention=None,
                            clients=clients, cid=int(cid) if cid else None,
                            techniciens=techniciens, types_inter=types_inter,
-                           contacts_map=contacts_map, note=note)
+                           contacts_map=contacts_map, note=note, pre=pre)
 
 @app.route('/interventions/<int:id>')
 @login_required
