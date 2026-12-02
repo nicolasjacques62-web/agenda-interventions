@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a1628">
+<title>{{ titre or 'Document' }}</title>
+<link href="{{ url_for('static', filename='documents/bootstrap-icons.min.css') }}" rel="stylesheet">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#525659;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  .barre{position:fixed;top:0;left:0;right:0;z-index:10;background:#0a1628;color:#fff;
+    padding:calc(env(safe-area-inset-top) + 8px) 10px 8px;display:flex;align-items:center;gap:8px;box-shadow:0 2px 8px #0006}
+  .barre button,.barre a{background:none;border:1px solid #ffffff40;color:#fff;border-radius:8px;padding:8px 12px;
+    font-size:15px;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+  .barre .retour{background:#1AABE3;border-color:#1AABE3;font-weight:600}
+  .barre .titre{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;opacity:.85}
+  .barre .lib{display:inline}
+  @media (max-width:420px){ .barre .lib{display:none} }
+  #pages{padding:calc(env(safe-area-inset-top) + 70px) 8px calc(env(safe-area-inset-bottom) + 16px);display:flex;flex-direction:column;align-items:center;gap:10px}
+  #pages canvas,#pages img{display:block;max-width:100%;background:#fff;box-shadow:0 2px 10px #0005}
+  .page{width:100%;max-width:900px;background:#fff;position:relative}
+  .page .num{position:absolute;right:6px;bottom:4px;font-size:11px;color:#999}
+  .msg{color:#fff;text-align:center;padding:40px 20px;font-size:16px;line-height:1.5}
+  .msg a{color:#1AABE3}
+  .spin{width:36px;height:36px;border:4px solid #ffffff40;border-top-color:#1AABE3;border-radius:50%;margin:0 auto 12px;animation:r 1s linear infinite}
+  @keyframes r{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div class="barre">
+  <button type="button" class="retour" id="btnRetour"><i class="bi bi-arrow-left"></i><span>Retour</span></button>
+  <span class="titre" id="titre">{{ titre or 'Document' }}</span>
+  <button type="button" id="btnPartager" hidden><i class="bi bi-share"></i><span class="lib">Partager</span></button>
+  <a id="btnTelecharger" href="#"><i class="bi bi-download"></i><span class="lib">Télécharger</span></a>
+</div>
+<div id="pages"><div class="msg"><div class="spin"></div>Chargement du document…</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script>
+(function(){
+  var SRC = {{ src|tojson }};
+  var pages = document.getElementById('pages');
+  var dl = SRC + (SRC.indexOf('?') >= 0 ? '&' : '?') + 'dl=1';
+  var btnDl = document.getElementById('btnTelecharger');
+  btnDl.href = dl;
+  // Appli iPhone installée : le téléchargement direct rouvrirait un lecteur sans retour → on passe par « Partager »
+  if (window.navigator.standalone === true) btnDl.hidden = true;
+
+  document.getElementById('btnRetour').addEventListener('click', function(){
+    var memeSite = document.referrer && document.referrer.indexOf(location.origin) === 0;
+    if (history.length > 1 && memeSite) history.back();
+    else location.href = memeSite ? document.referrer : '/';
+  });
+
+  function message(html){ pages.innerHTML = '<div class="msg">' + html + '</div>'; }
+  function nomFichier(r, type){
+    var cd = r.headers.get('Content-Disposition') || '';
+    var m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
+    if (m) return decodeURIComponent(m[1]);
+    return 'document' + (type.indexOf('pdf') >= 0 ? '.pdf' : '');
+  }
+
+  fetch(SRC, {credentials: 'same-origin'}).then(function(r){
+    if (!r.ok) throw new Error(r.status === 404 ? 'Document introuvable.' : 'Erreur ' + r.status);
+    if (r.redirected && /\/(login|portail\/[^\/]+$)/.test(new URL(r.url).pathname))
+      throw new Error('Votre session a expiré : reconnectez-vous puis rouvrez le document.');
+    var type = (r.headers.get('Content-Type') || '').toLowerCase();
+    var nom = nomFichier(r, type);
+    return r.blob().then(function(blob){ return {blob: blob, type: type, nom: nom}; });
+  }).then(function(doc){
+    var titre = document.getElementById('titre');
+    if (doc.nom.indexOf('document') !== 0) { titre.textContent = doc.nom; document.title = doc.nom; }
+    activerPartage(doc);
+    if (doc.type.indexOf('application/pdf') === 0) return afficherPdf(doc.blob);
+    if (doc.type.indexOf('image/') === 0) {
+      var img = new Image(); img.alt = doc.nom; img.src = URL.createObjectURL(doc.blob);
+      pages.innerHTML = ''; pages.appendChild(img); return;
+    }
+    message('Ce type de fichier ne peut pas être affiché ici.<br><br><a href="' + dl + '">Télécharger le fichier</a>');
+  }).catch(function(err){
+    message((err && err.message) || 'Impossible de charger le document.');
+  });
+
+  function activerPartage(doc){
+    var btn = document.getElementById('btnPartager');
+    var type = doc.type.split(';')[0] || 'application/octet-stream';
+    var f;
+    try { f = new File([doc.blob], doc.nom, {type: type}); } catch (e) { return; }
+    if (!navigator.canShare || !navigator.canShare({files: [f]})) return;
+    btn.hidden = false;
+    btn.addEventListener('click', function(){
+      navigator.share({files: [f], title: doc.nom}).catch(function(){});
+    });
+  }
+
+  function afficherPdf(blob){
+    if (!window.pdfjsLib) { message('Lecteur PDF indisponible (pas de connexion ?).<br><br><a href="' + dl + '">Télécharger le PDF</a>'); return; }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+    return blob.arrayBuffer().then(function(buf){
+      return pdfjsLib.getDocument({data: buf}).promise;
+    }).then(function(pdf){
+      pages.innerHTML = '';
+      var largeur = Math.min(pages.clientWidth - 16, 900);
+      var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      var blocs = [];
+      for (var n = 1; n <= pdf.numPages; n++) {
+        var div = document.createElement('div'); div.className = 'page'; div.dataset.n = n;
+        div.style.maxWidth = largeur + 'px'; div.style.height = Math.round(largeur * 1.414) + 'px';
+        div.innerHTML = '<span class="num">' + n + ' / ' + pdf.numPages + '</span>';
+        pages.appendChild(div); blocs.push(div);
+      }
+      function rendre(div){
+        if (div.dataset.fait) return; div.dataset.fait = '1';
+        pdf.getPage(+div.dataset.n).then(function(page){
+          var v1 = page.getViewport({scale: 1});
+          var vp = page.getViewport({scale: (largeur / v1.width) * dpr});
+          var c = document.createElement('canvas');
+          c.width = vp.width; c.height = vp.height;
+          c.style.width = largeur + 'px'; c.style.height = (vp.height / dpr) + 'px';
+          div.style.height = 'auto';
+          page.render({canvasContext: c.getContext('2d'), viewport: vp}).promise.then(function(){
+            div.insertBefore(c, div.firstChild);
+          });
+        });
+      }
+      if ('IntersectionObserver' in window) {
+        var io = new IntersectionObserver(function(ents){
+          ents.forEach(function(e){ if (e.isIntersecting) { rendre(e.target); io.unobserve(e.target); } });
+        }, {rootMargin: '600px 0px'});
+        blocs.forEach(function(b){ io.observe(b); });
+      } else blocs.forEach(rendre);
+    }).catch(function(){
+      message('Impossible d\'afficher ce PDF.<br><br><a href="' + dl + '">Télécharger le PDF</a>');
+    });
+  }
+})();
+</script>
+</body>
+</html>
