@@ -129,6 +129,7 @@ _CSP = (
     "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://www.waze.com; "
     "font-src 'self' https://cdn.jsdelivr.net data:; "
     "connect-src 'self'; "
+    "worker-src 'self' blob:; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self'"
@@ -2646,6 +2647,21 @@ def manifest():
     resp = make_response(jsonify(data))
     resp.headers['Cache-Control'] = 'no-cache'
     return resp
+
+
+@app.route('/visionneuse')
+def visionneuse():
+    """Visionneuse PDF / image pour téléphone (appli installée sur l'écran
+    d'accueil) : affiche le document avec une barre « ← Retour », Partager et
+    Télécharger, au lieu du lecteur plein écran d'où l'on ne pouvait pas revenir.
+    Pas de connexion requise ici : la page ne fait que recharger `src` avec la
+    session de l'utilisateur (bon, audit, portail client…), qui garde ses propres
+    contrôles d'accès. `src` doit être un chemin interne à l'appli."""
+    src = (request.args.get('src') or '').strip()
+    if not src.startswith('/') or src.startswith('//') or '\\' in src or '\n' in src:
+        abort(400)
+    titre = (request.args.get('titre') or '').strip()[:80]
+    return render_template('visionneuse.html', src=src, titre=titre)
 
 
 @app.route('/offline')
