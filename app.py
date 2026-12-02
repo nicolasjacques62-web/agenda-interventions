@@ -3562,7 +3562,7 @@ def agenda_calendrier_suivi():
             rdv.append({
                 'heure': i.date_planifiee.strftime('%H:%M'),
                 'client': c.nom_affichage if c else '',
-                'commune': (c.ville or '') if c else '',
+                'commune': (c.ville if c and c.ville and c.ville != 'None' else ''),
                 'technicien': i.technicien or '',
                 'type': i.type_intervention or i.titre or '',
                 'meme_client': bool(client and c and c.id == client.id),
