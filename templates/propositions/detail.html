@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Proposition {{ p.reference }}{% endblock %}
+{% block page_title %}<i class="bi bi-file-earmark-check me-2"></i>Proposition {{ p.reference }}{% endblock %}
+
+{% block topbar_actions %}
+<a href="{{ url_for('proposition_modifier', id=p.id) }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-pencil me-1"></i>Modifier</a>
+<a href="{{ url_for('proposition_pdf', id=p.id) }}" class="btn btn-outline-danger btn-sm" target="_blank" title="Proposition {{ p.reference }}"><i class="bi bi-filetype-pdf me-1"></i>PDF</a>
+{% endblock %}
+
+{% block head %}
+<style>
+  .kv { display:grid; grid-template-columns: 150px 1fr; gap:.35rem .8rem; font-size:.92rem; }
+  .kv dt { color:#6c757d; font-weight:500; }
+  .kv dd { margin:0; white-space:pre-line; }
+  @media (max-width:576px){ .kv { grid-template-columns: 1fr; } .kv dt { margin-top:.4rem; } }
+  .lettre { display:inline-flex; width:22px; height:22px; border-radius:50%; background:#1aabe3; color:#fff;
+            font-size:.75rem; font-weight:700; align-items:center; justify-content:center; margin-right:.4rem; }
+  .bloc { white-space:pre-line; font-size:.92rem; }
+  .sig-canvas { width:100%; height:160px; border:2px dashed #9fd6ee; border-radius:8px; background:#fff; touch-action:none; }
+  .sig-canvas.has-sig { border-style:solid; border-color:#1aabe3; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-8">
+    <div class="card mb-3">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-building me-2"></i>{{ p.client.nom_affichage }}</span>
+        <span class="badge bg-{{ p.statut_couleur }}">{{ p.statut_label }}</span>
+      </div>
+      <div class="card-body">
+        <dl class="kv mb-0">
+          <dt>Date</dt><dd>{{ p.date_proposition.strftime('%d/%m/%Y') }}</dd>
+          <dt>Diagnostic</dt><dd><a href="{{ url_for('audit_detail', id=audit.id) }}">{{ audit.reference }}</a> du {{ audit.date_audit.strftime('%d/%m/%Y') }}{% if audit.niveau_risque %} — risque <span class="badge" style="background-color:{{ audit.niveau_hex }}">{{ audit.niveau_label }}</span>{% endif %}</dd>
+          <dt>Site à traiter</dt><dd>{{ p.site or '—' }}</dd>
+          <dt>Contrat</dt><dd>{{ p.type_contrat_label }}{% if p.duree %} — {{ p.duree }}{% endif %}</dd>
+          <dt>Devis Isanet</dt><dd>{% if p.devis_numero %}n° <b>{{ p.devis_numero }}</b>{% if p.montant_fr %} — {{ p.montant_fr }}{% endif %}{% else %}<span class="text-danger">à renseigner (point l)</span>{% endif %}</dd>
+          <dt>Nuisibles</dt><dd>{% for n in audit.nuisibles %}{{ n.label or n.type }}{% if not loop.last %}, {% endif %}{% else %}Aucune infestation constatée{% endfor %}</dd>
+        </dl>
+        <div class="small text-muted mt-2"><i class="bi bi-info-circle me-1"></i>Les points a à f (analyse du risque, nuisibles, informations, niveau, risques associés, facteurs) sont repris de l'audit dans le PDF.</div>
+      </div>
+    </div>
+    <div class="card mb-3">
+      <div class="card-body">
+        <h6 class="fw-bold"><span class="lettre">g</span>Stratégie et méthodes</h6>
+        <div class="bloc mb-3">{{ p.strategie or '—' }}</div>
+        <h6 class="fw-bold"><span class="lettre">h</span>Prévention et responsabilités du client</h6>
+        <div class="bloc mb-3">{{ p.prevention_client or '—' }}</div>
+        {% if p.assistance_exterieure %}<h6 class="fw-bold"><span class="lettre">i</span>Assistance extérieure</h6>
+        <div class="bloc mb-3">{{ p.assistance_exterieure }}</div>{% endif %}
+        <h6 class="fw-bold"><span class="lettre">j</span>Risques liés au traitement</h6>
+        <div class="bloc mb-3">{{ p.risques_traitement or '—' }}</div>
+        {% if p.autres_infos %}<h6 class="fw-bold"><span class="lettre">k</span>Autres informations</h6>
+        <div class="bloc">{{ p.autres_infos }}</div>{% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="card mb-3">
+      <div class="card-header"><i class="bi bi-pen me-2"></i>Bon pour accord du client</div>
+      <div class="card-body">
+        {% if p.statut == 'signee' %}
+          <div class="text-success text-center">
+            {% if p.signature_image %}<img src="{{ p.signature_image }}" alt="Signature du client" style="max-width:100%;max-height:120px">{% else %}<i class="bi bi-file-earmark-check fs-2 d-block"></i>Signée sur papier{% endif %}
+            <div class="small mt-2">{{ p.signataire_nom or '—' }} — le {{ p.date_signature.strftime('%d/%m/%Y à %H:%M') }}</div>
+          </div>
+        {% else %}
+        <form method="POST" action="{{ url_for('proposition_signer', id=p.id) }}" id="form-sig">
+          <label class="form-label small fw-semibold">Nom et qualité du signataire</label>
+          <input type="text" name="signataire_nom" class="form-control form-control-sm mb-2" placeholder="M. Dupont, gérant" required>
+          <canvas id="sig" class="sig-canvas"></canvas>
+          <input type="hidden" name="signature_data" id="sig-data">
+          <div class="d-flex gap-2 mt-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="sig-clear"><i class="bi bi-eraser me-1"></i>Effacer</button>
+            <button type="submit" class="btn btn-primary btn-sm flex-fill"><i class="bi bi-check2-circle me-1"></i>Enregistrer la signature</button>
+          </div>
+          <div class="form-check mt-3 small">
+            <input class="form-check-input" type="checkbox" name="papier" value="1" id="papier">
+            <label class="form-check-label" for="papier">Signée sur papier (pas de signature à l'écran)</label>
+          </div>
+        </form>
+        {% endif %}
+        <a href="{{ url_for('proposition_pdf', id=p.id) }}" class="btn btn-outline-danger btn-sm w-100 mt-3" title="Proposition {{ p.reference }}"><i class="bi bi-printer me-1"></i>Imprimer / PDF à joindre au devis</a>
+      </div>
+    </div>
+    <form method="POST" action="{{ url_for('proposition_supprimer', id=p.id) }}" class="text-end"
+          onsubmit="return confirm('Supprimer la proposition {{ p.reference }} ?')">
+      <button class="btn btn-link btn-sm text-danger"><i class="bi bi-trash me-1"></i>Supprimer</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function(){
+  var c = document.getElementById('sig'); if (!c) return;
+  var ctx = c.getContext('2d'), vide = true, trace = false;
+  function taille(){ var r = c.getBoundingClientRect(); c.width = r.width; c.height = r.height;
+    ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.strokeStyle = '#0a1628'; }
+  taille();
+  function pos(e){ var r = c.getBoundingClientRect(), t = e.touches ? e.touches[0] : e;
+    return {x: t.clientX - r.left, y: t.clientY - r.top}; }
+  function debut(e){ e.preventDefault(); trace = true; var p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y);
+    vide = false; c.classList.add('has-sig'); }
+  function bouge(e){ if (!trace) return; e.preventDefault(); var p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); }
+  function fin(){ trace = false; }
+  c.addEventListener('mousedown', debut); c.addEventListener('mousemove', bouge);
+  c.addEventListener('mouseup', fin); c.addEventListener('mouseleave', fin);
+  c.addEventListener('touchstart', debut, {passive:false}); c.addEventListener('touchmove', bouge, {passive:false});
+  c.addEventListener('touchend', fin);
+  document.getElementById('sig-clear').addEventListener('click', function(){
+    ctx.clearRect(0, 0, c.width, c.height); vide = true; c.classList.remove('has-sig'); });
+  document.getElementById('form-sig').addEventListener('submit', function(e){
+    var papier = document.getElementById('papier').checked;
+    if (!papier && vide) { e.preventDefault(); alert('Faites signer le client dans le cadre, ou cochez « Signée sur papier ».'); return; }
+    document.getElementById('sig-data').value = papier ? '' : c.toDataURL('image/png');
+  });
+})();
+</script>
+{% endblock %}
