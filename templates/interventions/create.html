@@ -7,6 +7,12 @@
 
 {% block content %}
 <form method="POST">
+{% if demande %}
+<input type="hidden" name="demande_id" value="{{ demande.id }}">
+<div class="alert alert-info py-2 small"><i class="bi bi-telephone-inbound me-1"></i>
+  Suite de la demande <a href="{{ url_for('demande_detail', id=demande.id) }}" class="fw-semibold">{{ demande.reference }}</a>
+  du {{ demande.date_contact.strftime('%d/%m/%Y') }} — l'intervention y sera rattachée.</div>
+{% endif %}
 <div class="row g-3">
   <div class="col-lg-8">
     <div class="card mb-3">
@@ -67,7 +73,7 @@
             <label class="form-label fw-semibold">Priorité</label>
             <select name="priorite" class="form-select">
               <option value="normale" {% if not intervention or intervention.priorite=='normale' %}selected{% endif %}>Normale</option>
-              <option value="urgente" {% if intervention and intervention.priorite=='urgente' %}selected{% endif %}>🔴 Urgente</option>
+              <option value="urgente" {% if (intervention and intervention.priorite=='urgente') or (not intervention and pre and pre.priorite=='urgente') %}selected{% endif %}>🔴 Urgente</option>
               <option value="faible" {% if intervention and intervention.priorite=='faible' %}selected{% endif %}>Faible</option>
             </select>
           </div>
@@ -104,7 +110,7 @@
           </div>
           <div class="col-12">
             <label class="form-label fw-semibold">Description</label>
-            <textarea name="description" class="form-control" rows="3">{{ (intervention.description or '') if intervention else '' }}</textarea>
+            <textarea name="description" class="form-control" rows="3">{{ (intervention.description or '') if intervention else (pre.description or '' if pre else '') }}</textarea>
           </div>
           <div class="col-12">
             <label class="form-label fw-semibold">Notes internes</label>
