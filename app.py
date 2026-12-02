@@ -3514,6 +3514,88 @@ def agenda_planning_suivi():
             pass
     return jsonify(data)
 
+@app.route('/agenda/api/calendrier-suivi')
+@login_required
+def agenda_calendrier_suivi():
+    """Mini-calendrier de programmation d'un passage de suivi (bon / audit).
+    Pour chaque jour de la fenêtre [debut, debut + jours[ : nombre de RDV déjà
+    planifiés, détail des RDV, et distance (vol d'oiseau) entre le client et le
+    RDV le plus proche ce jour-là. Un jour est « proche » si une tournée passe à
+    moins de DETOUR_MAX_KM du client. Renvoie aussi les meilleures dates
+    suggérées de la fenêtre (même score que la page de report du portail)."""
+    client = Client.query.get(request.args.get('client_id', type=int) or 0)
+    today = datetime.now().date()
+    try:
+        debut = datetime.strptime(request.args.get('debut', ''), '%Y-%m-%d').date()
+    except ValueError:
+        debut = today + timedelta(days=1)
+    jours = min(max(request.args.get('jours', 42, type=int), 7), 92)
+    fin = debut + timedelta(days=jours)
+
+    client_geo = False
+    if client:
+        if not (client.latitude and client.longitude):
+            _geocoder_client(client)
+        client_geo = bool(client.latitude and client.longitude)
+
+    inters = (Intervention.query.options(joinedload(Intervention.client))
+              .filter(Intervention.date_planifiee >= datetime.combine(debut, datetime.min.time()),
+                      Intervention.date_planifiee < datetime.combine(fin, datetime.min.time()),
+                      Intervention.statut != 'annulee')
+              .order_by(Intervention.date_planifiee.asc()).all())
+    par_jour = {}
+    for i in inters:
+        par_jour.setdefault(i.date_planifiee.date(), []).append(i)
+
+    resultat, suggestions = [], []
+    for k in range(jours):
+        jour = debut + timedelta(days=k)
+        liste = par_jour.get(jour, [])
+        detour = None
+        rdv = []
+        for i in liste:
+            c = i.client
+            dist = None
+            if client_geo and c and c.latitude and c.longitude:
+                dist = _haversine(client.latitude, client.longitude, c.latitude, c.longitude)
+                detour = dist if detour is None else min(detour, dist)
+            rdv.append({
+                'heure': i.date_planifiee.strftime('%H:%M'),
+                'client': c.nom_affichage if c else '',
+                'commune': (c.ville or '') if c else '',
+                'technicien': i.technicien or '',
+                'type': i.type_intervention or i.titre or '',
+                'meme_client': bool(client and c and c.id == client.id),
+                'km': round(dist, 1) if dist is not None else None,
+            })
+        proche = detour is not None and detour <= DETOUR_MAX_KM
+        score = None
+        if proche:
+            score = max(0, round(100 - detour * (100 / DETOUR_MAX_KM)))
+            if len(liste) > 6:
+                score = max(0, score - (len(liste) - 6) * 5)
+        resultat.append({
+            'date': jour.isoformat(),
+            'passe': jour <= today,
+            'dimanche': jour.weekday() == 6,
+            'nb': len(liste),
+            'detour_km': round(detour, 1) if detour is not None else None,
+            'proche': proche,
+            'score': score,
+            'rdv': rdv,
+        })
+        # Pas de suggestion un jour où ce client a déjà un passage (anti-doublon)
+        deja_client = any(r['meme_client'] for r in rdv)
+        if proche and not deja_client and jour > today and jour.weekday() != 6:
+            suggestions.append({'date': jour.isoformat(), 'score': score,
+                                'nb': len(liste), 'detour_km': round(detour, 1)})
+    suggestions.sort(key=lambda s: (-s['score'], s['date']))
+    return jsonify({
+        'debut': debut.isoformat(), 'fin': fin.isoformat(),
+        'client_geocode': client_geo, 'rayon_km': DETOUR_MAX_KM,
+        'jours': resultat, 'suggestions': suggestions[:6],
+    })
+
 @app.route('/interventions')
 @login_required
 def interventions_liste():
@@ -4025,6 +4107,17 @@ def _creer_interventions_suivi(form, client_id, adresse_defaut='', type_defaut='
     commande de cette intervention d'origine, et se voit attribuer un numéro de
     passage (2, 3, ...) affiché sous forme de badge dans les listes."""
     dates = form.getlist('suivi_date[]')
+    # Nouveau formulaire : date et heure saisies séparément (suivi_jour[] /
+    # suivi_heure[]) pour que le mini-calendrier ne remplisse que la date.
+    # Heure absente → 08:30 par défaut (le formulaire bloque normalement l'envoi).
+    jours_f = form.getlist('suivi_jour[]')
+    if jours_f:
+        heures_f = form.getlist('suivi_heure[]')
+        dates = []
+        for idx, j in enumerate(jours_f):
+            j = (j or '').strip()
+            h = (heures_f[idx].strip() if idx < len(heures_f) else '') or '08:30'
+            dates.append(f"{j}T{h}" if j else '')
     types = form.getlist('suivi_type[]')
     technos = form.getlist('suivi_technicien[]')
     numero_base = (intervention_origine.numero_passage or 1) if intervention_origine else 1
