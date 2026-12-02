@@ -11,6 +11,7 @@
   var MOTIFS = [
     /^\/bons\/\d+\/pdf$/,
     /^\/audits\/\d+\/pdf$/,
+    /^\/demandes\/\d+\/pdf$/,
     /^\/portail\/[^\/]+\/bon\/\d+\/pdf$/,
     /^\/portail\/[^\/]+\/audits\/\d+\/pdf$/,
     /^\/documents\/\d+\/voir$/,
