@@ -951,6 +951,101 @@ class DemandeClient(db.Model):
     def statut_couleur(self):
         return next((s[2] for s in DEMANDE_STATUTS if s[0] == self.statut), 'secondary')
 
+
+# ─── PROPOSITION TECHNIQUE (CEPA / NF EN 16636 § 5.7) ───────────────────────
+# Informations remises au client sur chaque nuisible (points c et e du § 5.7)
+NUISIBLES_INFOS = {
+    'rongeurs': ("Rats et souris : rongeurs commensaux qui se reproduisent très vite (une femelle peut avoir plusieurs "
+                 "portées par an) et s'installent près de la nourriture, de l'eau et des abris (caves, faux plafonds, gaines).",
+                 "Contamination des denrées et des surfaces par l'urine et les déjections, transmission de maladies "
+                 "(leptospirose, salmonellose), dégâts sur les câbles, isolants et canalisations (risque d'incendie)."),
+    'blattes': ("Blattes (cafards) : insectes nocturnes qui se cachent dans les zones chaudes et humides (cuisines, "
+                "moteurs d'appareils, gaines) ; une infestation visible de jour indique une population importante.",
+                "Contamination des denrées et des ustensiles, transport de bactéries, allergies et asthme ; "
+                "non-conformité en restauration et en industrie alimentaire."),
+    'mouches': ("Mouches et moucherons : se développent dans les matières organiques en décomposition (déchets, siphons, "
+                "zones humides) ; cycle court, surtout par temps chaud.",
+                "Contamination des aliments et des surfaces, gêne pour le public et le personnel."),
+    'moustiques': ("Moustiques : larves dans les eaux stagnantes (soucoupes, gouttières, regards) ; le moustique tigre "
+                   "pique le jour.", "Nuisance par piqûres ; certaines espèces peuvent transmettre des virus."),
+    'punaises': ("Punaises de lit : insectes hématophages qui vivent dans la literie, les meubles et les plinthes ; "
+                 "elles se propagent par les bagages, les meubles et les vêtements.",
+                 "Piqûres, réactions cutanées, troubles du sommeil et stress ; propagation aux logements voisins."),
+    'fourmis': ("Fourmis : colonies organisées autour d'un ou plusieurs nids, souvent à l'extérieur, qui exploitent "
+                "les sources de sucre et de protéines.", "Contamination des denrées, gêne ; certaines espèces abîment les matériaux."),
+    'guepes': ("Guêpes et frelons (dont le frelon asiatique) : nids aériens ou enterrés, actifs du printemps à l'automne ; "
+               "les colonies deviennent agressives près du nid.",
+               "Piqûres, réactions allergiques graves possibles ; danger accru en hauteur et près des lieux de passage ; "
+               "le frelon asiatique s'attaque aussi aux ruchers."),
+    'abeilles': ("Abeilles : insectes pollinisateurs utiles ; un essaim est en général récupérable par un apiculteur.",
+                 "Piqûres en cas de dérangement de l'essaim."),
+    'pigeons': ("Pigeons et oiseaux : s'installent sur les rebords, toitures et cavités ; fientes acides et nids.",
+                "Salissures et dégradation des façades, obstruction des gouttières, risques sanitaires liés aux fientes "
+                "et aux parasites (acariens, punaises)."),
+    'taupes': ("Taupes : galeries souterraines et taupinières dans les pelouses et terrains.",
+               "Dégâts sur les pelouses, les terrains de sport et les cultures."),
+    'autres': ("Autres nuisibles : voir le diagnostic.", "Voir le diagnostic."),
+}
+
+PROPOSITION_STATUTS = [('brouillon', 'Brouillon', 'secondary'), ('envoyee', 'Envoyée au client', 'info'),
+                       ('signee', 'Signée', 'success'), ('refusee', 'Refusée', 'dark')]
+
+
+def _maintenant_fr():
+    """Heure de Paris (le serveur tourne en UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo('Europe/Paris')).replace(tzinfo=None)
+    except Exception:
+        return datetime.utcnow()
+
+
+class PropositionTechnique(db.Model):
+    """Proposition formelle au client (§ 5.7), générée depuis un audit et
+    jointe au devis Isanet ; signée sur papier ou sur l'écran."""
+    __tablename__ = 'propositions_techniques'
+    id = db.Column(db.Integer, primary_key=True)
+    reference = db.Column(db.String(20), unique=True)
+    audit_id = db.Column(db.Integer, db.ForeignKey('audits_clients.id'), nullable=False, index=True)
+    client_id = db.Column(db.Integer, db.ForeignKey('clients.id'), nullable=False, index=True)
+    date_proposition = db.Column(db.Date, default=lambda: _maintenant_fr().date())
+    site = db.Column(db.Text)                      # site à traiter
+    type_contrat = db.Column(db.String(20), default='annuel')   # ponctuel / annuel
+    duree = db.Column(db.String(100))              # durée du contrat / nombre de passages
+    devis_numero = db.Column(db.String(50))        # devis Isanet joint
+    devis_montant_ht = db.Column(db.Numeric(10, 2))
+    strategie = db.Column(db.Text)                 # g
+    prevention_client = db.Column(db.Text)         # h
+    assistance_exterieure = db.Column(db.Text)     # i
+    risques_traitement = db.Column(db.Text)        # j
+    autres_infos = db.Column(db.Text)              # k
+    statut = db.Column(db.String(20), default='brouillon')
+    signataire_nom = db.Column(db.String(150))
+    signature_image = db.Column(db.Text)           # base64 PNG (signature sur écran)
+    date_signature = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    audit = db.relationship('AuditClient', backref=db.backref('propositions', lazy=True,
+                                                               order_by='PropositionTechnique.id'))
+    client = db.relationship('Client')
+
+    @property
+    def statut_label(self):
+        return next((s[1] for s in PROPOSITION_STATUTS if s[0] == self.statut), self.statut)
+
+    @property
+    def statut_couleur(self):
+        return next((s[2] for s in PROPOSITION_STATUTS if s[0] == self.statut), 'secondary')
+
+    @property
+    def type_contrat_label(self):
+        return {'ponctuel': 'Intervention ponctuelle', 'annuel': 'Contrat annuel'}.get(self.type_contrat, self.type_contrat or '—')
+
+    @property
+    def montant_fr(self):
+        if self.devis_montant_ht is None:
+            return ''
+        return f"{self.devis_montant_ht:,.2f}".replace(',', ' ').replace('.', ',') + ' € HT'
+
 # ─── HELPERS ──────────────────────────────────────────────────────────────────
 
 # Noms français des jours et mois (indépendant de la locale système)
@@ -3321,6 +3416,11 @@ def _purger_donnees_client(client):
     if intervention_ids:
         Intervention.query.filter(Intervention.id.in_(intervention_ids)).delete(synchronize_session=False)
 
+    # Propositions techniques (liées aux audits du client)
+    PropositionTechnique.query.filter(PropositionTechnique.client_id == client_id).delete(synchronize_session=False)
+    if audit_ids:
+        PropositionTechnique.query.filter(PropositionTechnique.audit_id.in_(audit_ids)).delete(synchronize_session=False)
+
     # Audits du client
     if audit_ids:
         AuditClient.query.filter(AuditClient.id.in_(audit_ids)).delete(synchronize_session=False)
@@ -4799,6 +4899,7 @@ def audit_supprimer(id):
     cid = audit.client_id
     DemandeClient.query.filter_by(audit_id=audit.id).update(
         {DemandeClient.audit_id: None}, synchronize_session=False)
+    PropositionTechnique.query.filter_by(audit_id=audit.id).delete(synchronize_session=False)
     db.session.delete(audit)
     db.session.commit()
     flash('Audit supprimé.', 'info')
@@ -5101,6 +5202,298 @@ def demande_pdf(id):
     except Exception as e:
         flash(f'Erreur PDF : {e}', 'danger')
         return redirect(url_for('demande_detail', id=id))
+
+# ─── PROPOSITION TECHNIQUE (CEPA § 5.7) ─────────────────────────────────────
+
+_TRAITEMENT_RISQUES = [
+    (('rongeurs',), "Rodenticides : risque d'ingestion par des enfants ou des animaux non cibles. Les appâts sont placés "
+                    "uniquement dans des postes sécurisés, fixés et étiquetés, repérés sur un plan d'appâtage ; les "
+                    "appâts consommés et les cadavres sont retirés à chaque passage."),
+    (('blattes', 'punaises', 'fourmis', 'mouches', 'moustiques'),
+     "Insecticides : application ciblée (gel, pulvérisation localisée) ; respecter le délai de rentrée indiqué, aérer, "
+     "éloigner les animaux domestiques et aquariums, protéger les denrées et ustensiles pendant le traitement."),
+    (('guepes',), "Destruction de nids : périmètre de sécurité pendant l'intervention, travail en hauteur avec matériel "
+                  "adapté, produit appliqué directement dans le nid ; ne pas s'approcher du nid dans les 24 h qui suivent."),
+    (('pigeons',), "Dispositifs anti-pigeons (filets, pics) : vérification préalable de l'absence d'espèces protégées "
+                   "(hirondelles, martinets, chauves-souris) et de nichées."),
+    (('taupes',), "Taupes : piégeage mécanique, sans produit chimique ; pièges signalés et relevés."),
+]
+
+
+def _proposition_prefill(audit):
+    """Préremplit les points g à j à partir du diagnostic et du plan de gestion de l'audit."""
+    lignes = []
+    for t in audit.traitements:
+        det = ' — '.join(p for p in [t.get('zones') and f"zones : {t['zones']}",
+                                     t.get('frequence') and f"fréquence : {t['frequence']}",
+                                     t.get('produit') and f"produit / méthode : {t['produit']}"] if p)
+        lignes.append(f"- {t.get('type', '')}" + (f" ({det})" if det else ''))
+    pco = [m['mesure'] for m in audit.mesures if m.get('pco')]
+    strategie = ''
+    if audit.mesures_immediates:
+        strategie += f"Mesures immédiates : {audit.mesures_immediates}\n\n"
+    if lignes:
+        strategie += "Traitements proposés :\n" + '\n'.join(lignes) + '\n\n'
+    if pco:
+        strategie += "Actions réalisées par HPS 3D :\n" + '\n'.join(f"- {m}" for m in pco) + '\n\n'
+    if audit.frequence:
+        strategie += f"Fréquence de visite préconisée : {audit.frequence}\n"
+    cli = [m['mesure'] for m in audit.mesures if m.get('client')]
+    prevention = ''
+    if cli:
+        prevention += "À la charge du client :\n" + '\n'.join(f"- {m}" for m in cli) + '\n\n'
+    if audit.recommandations:
+        prevention += audit.recommandations + '\n\n'
+    prevention += ("Le client s'engage à laisser l'accès aux zones à traiter, à ne pas déplacer les postes "
+                   "d'appâtage ni les dispositifs, et à signaler toute nouvelle activité de nuisibles.")
+    types = {n.get('type') for n in audit.nuisibles}
+    risques = [txt for cles, txt in _TRAITEMENT_RISQUES if types & set(cles)]
+    risques.append("Les fiches de données de sécurité (FDS) des produits utilisés sont disponibles sur demande "
+                   "et sur votre espace client.")
+    assistance = []
+    if audit.points_entree:
+        assistance.append("Rebouchage des points d'entrée par une entreprise du bâtiment si les travaux dépassent "
+                          "le cadre de notre intervention.")
+    if 'abeilles' in types:
+        assistance.append("Essaim d'abeilles : récupération par un apiculteur.")
+    return dict(strategie=strategie.strip(), prevention_client=prevention.strip(),
+                risques_traitement='\n\n'.join(risques), assistance_exterieure='\n'.join(assistance))
+
+
+def _parse_proposition_form(form):
+    def txt(k): return (form.get(k) or '').strip()
+    try:
+        d = datetime.strptime(form.get('date_proposition', ''), '%Y-%m-%d').date()
+    except ValueError:
+        d = _maintenant_fr().date()
+    montant = None
+    m = txt('devis_montant_ht').replace(' ', '').replace(' ', '').replace('€', '').replace(',', '.')
+    if m:
+        try:
+            montant = round(float(m), 2)
+        except ValueError:
+            montant = None
+    tc = form.get('type_contrat', 'annuel')
+    statut = form.get('statut', 'brouillon')
+    return dict(date_proposition=d, site=txt('site'), type_contrat=tc if tc in ('ponctuel', 'annuel') else 'annuel',
+                duree=txt('duree'), devis_numero=txt('devis_numero'), devis_montant_ht=montant,
+                strategie=txt('strategie'), prevention_client=txt('prevention_client'),
+                assistance_exterieure=txt('assistance_exterieure'), risques_traitement=txt('risques_traitement'),
+                autres_infos=txt('autres_infos'),
+                statut=statut if statut in [s[0] for s in PROPOSITION_STATUTS] else 'brouillon')
+
+
+@app.route('/audits/<int:id>/proposition/nouvelle', methods=['GET', 'POST'])
+@login_required
+def proposition_nouvelle(id):
+    audit = AuditClient.query.get_or_404(id)
+    if request.method == 'POST':
+        data = _parse_proposition_form(request.form)
+        if data['statut'] == 'signee':
+            data['statut'] = 'brouillon'   # la signature passe par l'écran de la proposition
+        p = PropositionTechnique(reference=next_ref(PropositionTechnique, 'PROP'), audit_id=audit.id,
+                                 client_id=audit.client_id, **data)
+        db.session.add(p)
+        db.session.commit()
+        flash(f'Proposition technique {p.reference} créée.', 'success')
+        return redirect(url_for('proposition_detail', id=p.id))
+    pre = _proposition_prefill(audit)
+    p = PropositionTechnique(audit_id=audit.id, client_id=audit.client_id, date_proposition=_maintenant_fr().date(),
+                             site=', '.join(x for x in [_adresse_client(audit.client), audit.batiment] if x),
+                             type_contrat='annuel' if audit.frequence else 'ponctuel',
+                             duree='1 an' if audit.frequence else '', **pre)
+    return render_template('propositions/form.html', p=p, audit=audit, nouvelle=True, statuts=PROPOSITION_STATUTS)
+
+
+@app.route('/propositions/<int:id>')
+@login_required
+def proposition_detail(id):
+    p = PropositionTechnique.query.get_or_404(id)
+    return render_template('propositions/detail.html', p=p, audit=p.audit, statuts=PROPOSITION_STATUTS,
+                           infos=NUISIBLES_INFOS)
+
+
+@app.route('/propositions/<int:id>/modifier', methods=['GET', 'POST'])
+@login_required
+def proposition_modifier(id):
+    p = PropositionTechnique.query.get_or_404(id)
+    if request.method == 'POST':
+        data = _parse_proposition_form(request.form)
+        if data['statut'] == 'signee' and not (p.signature_image or p.statut == 'signee'):
+            data['statut'] = p.statut
+        for k, v in data.items():
+            setattr(p, k, v)
+        db.session.commit()
+        flash('Proposition mise à jour.', 'success')
+        return redirect(url_for('proposition_detail', id=id))
+    return render_template('propositions/form.html', p=p, audit=p.audit, nouvelle=False, statuts=PROPOSITION_STATUTS)
+
+
+@app.route('/propositions/<int:id>/signer', methods=['POST'])
+@login_required
+def proposition_signer(id):
+    p = PropositionTechnique.query.get_or_404(id)
+    sig = request.form.get('signature_data', '').strip()
+    nom = request.form.get('signataire_nom', '').strip()
+    if request.form.get('papier'):
+        # Signée sur papier : on trace seulement la date et le nom
+        p.signature_image = None
+    elif not sig.startswith('data:image/png;base64,') or len(sig) > 600000:
+        flash('Signature absente ou invalide.', 'danger')
+        return redirect(url_for('proposition_detail', id=id))
+    else:
+        p.signature_image = sig
+    p.signataire_nom = nom
+    p.date_signature = _maintenant_fr()
+    p.statut = 'signee'
+    db.session.commit()
+    flash('Proposition signée.', 'success')
+    return redirect(url_for('proposition_detail', id=id))
+
+
+@app.route('/propositions/<int:id>/supprimer', methods=['POST'])
+@login_required
+def proposition_supprimer(id):
+    p = PropositionTechnique.query.get_or_404(id)
+    aid = p.audit_id
+    db.session.delete(p)
+    db.session.commit()
+    flash(f'Proposition {p.reference} supprimée.', 'info')
+    return redirect(url_for('audit_detail', id=aid))
+
+
+def generer_pdf_proposition(p):
+    """Proposition formelle au client (§ 5.7 NF EN 16636), points a à l + signatures."""
+    if not PDF_OK:
+        raise RuntimeError("ReportLab non installé.")
+    from xml.sax.saxutils import escape as _esc
+    audit, cli = p.audit, p.client
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=1.8*cm, leftMargin=1.8*cm,
+                            topMargin=1.5*cm, bottomMargin=1.5*cm,
+                            title=f"Proposition technique {p.reference}")
+    styles = getSampleStyleSheet()
+    s_titre = ParagraphStyle('t', parent=styles['Title'], fontSize=14, alignment=TA_CENTER, spaceAfter=2)
+    s_h = ParagraphStyle('h', parent=styles['Normal'], fontSize=10, fontName='Helvetica-Bold',
+                         textColor=colors.HexColor('#1b8fc0'), spaceBefore=8, spaceAfter=3)
+    s_n = ParagraphStyle('n', parent=styles['Normal'], fontSize=8.8, leading=11.5)
+    s_c = ParagraphStyle('c', parent=styles['Normal'], fontSize=8.5, alignment=TA_CENTER, textColor=colors.grey)
+    def P(v, st=s_n): return Paragraph(_esc(str(v or '—')).replace('\n', '<br/>'), st)
+    def H(lettre, titre): return Paragraph(f"{lettre}. {titre}", s_h)
+    def grille(lignes, larg=(4.2*cm, 13.2*cm)):
+        t = Table([[Paragraph(f'<b>{a}</b>', s_n), b if not isinstance(b, (str, type(None))) else P(b)]
+                   for a, b in lignes], colWidths=list(larg))
+        t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#c9d3dc')),
+                               ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f0f6fa')),
+                               ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 4)]))
+        return t
+    soc = get_param('societe', 'HPS')
+    elems = []
+    logo_path = os.path.join(os.path.dirname(__file__), 'static', 'logo.png')
+    info_soc = ' | '.join(filter(None, [get_param('adresse'), get_param('telephone'), get_param('email')]))
+    entete = Paragraph(f"<b>{_esc(soc)}</b><br/><font size='8'>{_esc(info_soc)}</font>",
+                       ParagraphStyle('sh', parent=styles['Normal'], fontSize=9, alignment=TA_RIGHT))
+    try:
+        logo = RLImage(logo_path, width=4*cm, height=1.8*cm, kind='proportional') if os.path.exists(logo_path) else ''
+    except Exception:
+        logo = ''
+    ht = Table([[logo, entete]], colWidths=[5*cm, 12.4*cm])
+    ht.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('LINEBELOW', (0, 0), (-1, 0), 1.5, colors.HexColor('#1aabe3')),
+                            ('BOTTOMPADDING', (0, 0), (-1, 0), 8)]))
+    elems += [ht, Spacer(1, 0.3*cm), Paragraph('PROPOSITION TECHNIQUE', s_titre),
+              Paragraph(f"Référence <b>{p.reference}</b> du {p.date_proposition.strftime('%d/%m/%Y')} — "
+                        f"établie d'après le diagnostic {audit.reference} — annexe au devis"
+                        f"{' n° ' + _esc(p.devis_numero) if p.devis_numero else ''}", s_c), Spacer(1, 0.25*cm)]
+    elems.append(grille([('Client', cli.nom_affichage + (f" ({cli.reference})" if cli.reference else '')),
+                         ('Adresse', _adresse_client(cli)), ('Site à traiter', p.site),
+                         ('Type de contrat', p.type_contrat_label + (f" — {p.duree}" if p.duree else '')),
+                         ('Diagnostic du', f"{audit.date_audit.strftime('%d/%m/%Y')} par {audit.technicien or '—'}")]))
+
+    # a — analyse du risque
+    elems.append(H('a', 'Analyse du risque'))
+    a_txt = [('Niveau de risque', audit.niveau_label + (f" ({audit.risque_frequence_label} × {audit.risque_gravite_label})"
+                                                        if audit.risque_frequence and audit.risque_gravite else ''))]
+    if audit.situation_site_label:
+        a_txt.append(('Situation du site', audit.situation_site_label))
+    if audit.type_site:
+        a_txt.append(('Type de site', audit.type_site))
+    elems.append(grille(a_txt))
+    # b, c, d, e — nuisibles
+    niv = {'faible': 'Faible', 'moyen': 'Moyen', 'eleve': 'Élevé', 'critique': 'Critique'}
+    elems.append(H('b–e', "Nuisibles identifiés, informations, niveau d'infestation et risques associés"))
+    if audit.nuisibles:
+        rows = [[Paragraph('<b>b. Nuisible</b>', s_n), Paragraph("<b>d. Niveau / localisation</b>", s_n),
+                 Paragraph('<b>c. Informations</b>', s_n), Paragraph('<b>e. Risques associés</b>', s_n)]]
+        for n in audit.nuisibles:
+            info, risq = NUISIBLES_INFOS.get(n.get('type'), ('', ''))
+            rows.append([P(n.get('label') or n.get('type')),
+                         P(' — '.join(x for x in [niv.get(n.get('niveau'), n.get('niveau')), n.get('zones')] if x)),
+                         P(info), P(risq)])
+        tn = Table(rows, colWidths=[3*cm, 3.4*cm, 5.5*cm, 5.5*cm], repeatRows=1)
+        tn.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#c9d3dc')),
+                                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f0f6fa')),
+                                ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 4)]))
+        elems.append(tn)
+    else:
+        elems.append(P("Aucune infestation constatée lors du diagnostic : proposition de surveillance préventive."))
+    # f — facteurs
+    facteurs = [audit.facteurs_favorisants] + [f"{n.get('label') or n.get('type')} : {n['facteurs']}"
+                                               for n in audit.nuisibles if n.get('facteurs')]
+    if audit.points_entree:
+        facteurs.append(f"Points d'entrée : {audit.points_entree}")
+    elems += [H('f', "Facteurs favorisant l'infestation"), P('\n'.join(x for x in facteurs if x))]
+    elems += [H('g', "Stratégie proposée et méthodes d'intervention"), P(p.strategie)]
+    elems += [H('h', 'Prévention et responsabilités du client'), P(p.prevention_client)]
+    if p.assistance_exterieure:
+        elems += [H('i', 'Assistance extérieure suggérée'), P(p.assistance_exterieure)]
+    elems += [H('j', 'Risques liés au traitement proposé et précautions'), P(p.risques_traitement)]
+    if p.autres_infos:
+        elems += [H('k', 'Autres informations'), P(p.autres_infos)]
+    # l — proposition chiffrée
+    elems.append(H('l', 'Proposition chiffrée'))
+    if p.devis_numero:
+        chif = f"Devis n° {p.devis_numero} joint" + (f", d'un montant de {p.montant_fr}" if p.montant_fr else '') + \
+               ". La présente proposition technique fait partie intégrante de ce devis."
+    else:
+        chif = "Devis joint. La présente proposition technique fait partie intégrante de ce devis."
+    elems.append(P(chif))
+    elems.append(Spacer(1, 0.4*cm))
+    # Signatures
+    img = _sig_to_image(p.signature_image) if p.signature_image else ''
+    date_sig = p.date_signature.strftime('%d/%m/%Y à %H:%M') if p.date_signature else ''
+    gauche = [Paragraph(f'<b>Pour {_esc(soc)}</b>', s_n),
+              P(f"{audit.technicien or 'Nicolas Jacques'} — le {p.date_proposition.strftime('%d/%m/%Y')}")]
+    droite = [Paragraph("<b>Bon pour accord du client</b>", s_n),
+              P("Nom, date, signature et cachet :" if not p.date_signature else
+                f"{p.signataire_nom or '—'} — signé le {date_sig}")]
+    if img:
+        droite.append(img)
+    sig = Table([[gauche, droite]], colWidths=[8.7*cm, 8.7*cm], rowHeights=[3.6*cm])
+    sig.setStyle(TableStyle([('BOX', (0, 0), (0, 0), 0.8, colors.black), ('BOX', (1, 0), (1, 0), 0.8, colors.black),
+                             ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 6)]))
+    from reportlab.platypus import KeepTogether
+    elems.append(KeepTogether([sig]))
+    elems += [Spacer(1, 0.3*cm),
+              Paragraph(f"Proposition établie conformément à la norme NF EN 16636 (§ 5.7) — {_esc(soc)}", s_c)]
+    doc.build(elems)
+    buf.seek(0)
+    return buf
+
+
+@app.route('/propositions/<int:id>/pdf')
+@login_required
+def proposition_pdf(id):
+    p = PropositionTechnique.query.get_or_404(id)
+    try:
+        buf = generer_pdf_proposition(p)
+        nom = f"proposition_{p.reference}" + (f"_devis_{p.devis_numero}" if p.devis_numero else '')
+        nom = re.sub(r'[^A-Za-z0-9_.-]+', '_', nom)
+        return send_file(buf, download_name=f"{nom}.pdf", mimetype='application/pdf',
+                         as_attachment=bool(request.args.get('dl')))
+    except Exception as e:
+        flash(f'Erreur PDF : {e}', 'danger')
+        return redirect(url_for('proposition_detail', id=id))
 
 # ─── AMDEC (FMEA) ─────────────────────────────────────────────────────────────
 
