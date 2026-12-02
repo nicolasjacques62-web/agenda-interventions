@@ -17,7 +17,7 @@
         <select name="intervention_id" class="form-select" required>
           <option value="">— Sélectionner une intervention —</option>
           {% for i in interventions %}
-            <option value="{{ i.id }}" {% if iid==i.id %}selected{% endif %}>
+            <option value="{{ i.id }}" data-client="{{ i.client_id }}" data-type="{{ i.type_intervention or '' }}" data-technicien="{{ i.technicien or '' }}" {% if iid==i.id %}selected{% endif %}>
               [{{ i.reference }}] {{ i.client.nom_affichage }} — {{ i.titre }} ({{ i.date_planifiee.strftime('%d/%m/%Y') }})
             </option>
           {% endfor %}
@@ -209,6 +209,7 @@
 
     <!-- Passage(s) de suivi à programmer -->
     <div class="card mb-3" id="suivi-card"
+         data-client-id="{{ intervention.client_id if intervention else '' }}"
          data-adresse="{{ (intervention.adresse or '') if intervention else '' }}"
          data-type="{{ (intervention.type_intervention or '') if intervention else '' }}"
          data-technicien="{{ (intervention.technicien or '') if intervention else '' }}">
@@ -221,17 +222,9 @@
       <div class="card-body">
         <div class="form-text mb-2">
           <i class="bi bi-info-circle me-1"></i>
-          Choisissez une date pour programmer directement le prochain passage (2ème, 3ème…) — même client et même adresse, type et technicien prérempli mais modifiable. Rien n'est programmé si aucune date n'est renseignée.
+          Cliquez sur un jour du calendrier (ou une date suggérée) puis indiquez l'heure pour programmer directement le prochain passage (2ème, 3ème…) — même client et même adresse, type et technicien prérempli mais modifiable. Rien n'est programmé si aucune date n'est renseignée.
         </div>
-        <div id="planningSuiviBox" class="d-none border rounded p-2 mb-3 bg-light">
-          <div class="d-flex justify-content-between align-items-center mb-1">
-            <span class="small fw-semibold"><i class="bi bi-calendar-week me-1"></i>Planning actuel (30 prochains jours)</span>
-            <a href="{{ url_for('agenda') }}" target="_blank" class="small text-decoration-none">Agenda complet <i class="bi bi-box-arrow-up-right"></i></a>
-          </div>
-          <div id="planningSuiviBody" style="max-height:220px; overflow-y:auto;">
-            <div class="text-center text-muted small py-2">Chargement…</div>
-          </div>
-        </div>
+        {% include "_suivi_calendrier.html" %}
         <datalist id="types-list">
           {% for t in (types_inter or '').split(',') if t.strip() %}<option value="{{ t.strip() }}">{% endfor %}
         </datalist>
@@ -494,43 +487,10 @@ function ajouterLigne() {
 
 // ── Passages de suivi (2ème/3ème passage à programmer) ──
 let suiviCount = 0;
-let planningSuiviCharge = false;
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
   });
-}
-function afficherPlanningSuivi() {
-  const box = document.getElementById('planningSuiviBox');
-  if (!box) return;
-  box.classList.remove('d-none');
-  if (planningSuiviCharge) return;
-  planningSuiviCharge = true;
-  const body = document.getElementById('planningSuiviBody');
-  fetch('{{ url_for("agenda_planning_suivi") }}?jours=30')
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      if (!data.length) {
-        body.innerHTML = '<div class="text-center text-muted small py-2">Aucune intervention planifiée dans les 30 prochains jours.</div>';
-        return;
-      }
-      const card = document.getElementById('suivi-card');
-      const techRef = (card && card.dataset.technicien || '').trim().toLowerCase();
-      let html = '<table class="table table-sm table-borderless mb-0"><tbody>';
-      data.forEach(function(ev) {
-        const highlight = techRef && (ev.technicien || '').trim().toLowerCase() === techRef;
-        html += '<tr class="' + (highlight ? 'table-warning' : '') + '">'
-          + '<td class="text-nowrap small">' + escapeHtml(ev.jour) + ' ' + escapeHtml(ev.date) + '<br><span class="text-muted">' + escapeHtml(ev.heure) + '</span></td>'
-          + '<td class="small">' + escapeHtml(ev.client) + (ev.technicien ? '<br><span class="text-muted">' + escapeHtml(ev.technicien) + '</span>' : '') + '</td>'
-          + '<td class="small text-muted">' + escapeHtml(ev.adresse || '—') + '</td>'
-          + '</tr>';
-      });
-      html += '</tbody></table>';
-      body.innerHTML = html;
-    })
-    .catch(function() {
-      body.innerHTML = '<div class="text-center text-danger small py-2">Impossible de charger le planning.</div>';
-    });
 }
 function ajouterSuivi() {
   if (suiviCount >= 3) { alert('Maximum 3 passages de suivi à la fois.'); return; }
@@ -543,11 +503,15 @@ function ajouterSuivi() {
   const div = document.createElement('div');
   div.className = 'row g-2 align-items-end mb-2 pb-2 border-bottom';
   div.innerHTML = `
-    <div class="col-sm-4">
-      <label class="form-label small fw-semibold">Date et heure du passage</label>
-      <input type="datetime-local" name="suivi_date[]" class="form-control form-control-sm">
+    <div class="col-sm-3">
+      <label class="form-label small fw-semibold">Date du passage</label>
+      <input type="date" name="suivi_jour[]" class="form-control form-control-sm">
     </div>
-    <div class="col-sm-4">
+    <div class="col-sm-2">
+      <label class="form-label small fw-semibold">Heure</label>
+      <input type="time" name="suivi_heure[]" class="form-control form-control-sm" step="900" oninput="this.classList.remove('border-warning')">
+    </div>
+    <div class="col-sm-3">
       <label class="form-label small fw-semibold">Type</label>
       <input type="text" name="suivi_type[]" class="form-control form-control-sm" list="types-list" value="${defType}">
     </div>
@@ -560,7 +524,7 @@ function ajouterSuivi() {
     </div>
   `;
   document.getElementById('suiviBody').appendChild(div);
-  div.querySelector('input[type=datetime-local]').focus();
+  div.querySelector('input[name="suivi_jour[]"]').focus();
 }
 function retirerSuivi(btn) {
   btn.closest('.row').remove();
