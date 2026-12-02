@@ -198,6 +198,7 @@
                 {% if i.passage_label %}
                   <span class="badge ms-1" style="background:{{ i.passage_couleur }}" title="Rendez-vous de suivi programmé depuis l'intervention précédente">{{ i.passage_label }}</span>
                 {% endif %}
+                {% if i.nexio_ref %}<span class="badge ms-1" style="background:#5b6b2f" title="Engagement Nexio AMSOM">NEXIO {{ i.nexio_ref }}</span>{% endif %}
               </div>
               {% if i.type_intervention %}
                 <div class="text-muted" style="font-size:.72rem">{{ i.type_intervention }}</div>
@@ -271,6 +272,7 @@
               {% if i.passage_label %}
                 <span class="badge ms-1" style="background:{{ i.passage_couleur }}" title="Rendez-vous de suivi programmé depuis l'intervention précédente">{{ i.passage_label }}</span>
               {% endif %}
+              {% if i.nexio_ref %}<span class="badge ms-1" style="background:#5b6b2f" title="Engagement Nexio AMSOM">NEXIO {{ i.nexio_ref }}</span>{% endif %}
             </td>
             <td><small class="text-muted">{{ i.type_intervention or '—' }}</small></td>
             <td>
