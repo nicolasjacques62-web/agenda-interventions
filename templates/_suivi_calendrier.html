@@ -1,0 +1,178 @@
+{# Mini-calendrier de programmation des passages de suivi (bons + audits).
+   Inclus dans la carte #suivi-card ; le client est lu dans data-client-id de la
+   carte, ou dans data-client de l'option sélectionnée du <select intervention_id>
+   (création d'un bon). Un clic sur un jour remplit uniquement la DATE du passage. #}
+<style>
+  #calSuivi .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+  #calSuivi .cal-h{font-size:.7rem;text-align:center;color:#6c757d;font-weight:600}
+  #calSuivi .cal-d{border:1px solid #dee2e6;border-radius:6px;background:#fff;min-height:54px;padding:3px 4px;
+    font-size:.72rem;line-height:1.15;cursor:pointer;text-align:left;position:relative}
+  #calSuivi .cal-d:hover{border-color:#29ACE2;box-shadow:0 0 0 2px #29ACE233}
+  #calSuivi .cal-d .n{font-weight:700;font-size:.8rem}
+  #calSuivi .cal-d .m{display:block;color:#6c757d}
+  #calSuivi .cal-d.mois1{ }
+  #calSuivi .cal-d.proche{background:#e3f6e8;border-color:#5cb85c}
+  #calSuivi .cal-d.proche .m.km{color:#1e7e34;font-weight:700}
+  #calSuivi .cal-d.loin{background:#f4f4f4}
+  #calSuivi .cal-d.off{opacity:.35;cursor:not-allowed;background:#f8f9fa}
+  #calSuivi .cal-d.sel{outline:3px solid #29ACE2;outline-offset:-1px}
+  #calSuivi .cal-d .client{position:absolute;top:3px;right:4px;color:#dc3545}
+  #calSuivi .sugg{border:1px solid #5cb85c;background:#e3f6e8;color:#1e5e2c;border-radius:20px;padding:3px 10px;
+    font-size:.75rem;cursor:pointer;white-space:nowrap}
+  #calSuivi .sugg:hover{background:#c9edd3}
+  #calSuivi .leg .sw{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;margin-right:3px;border:1px solid #ccc}
+</style>
+<div id="planningSuiviBox" class="border rounded p-2 mb-3 bg-light">
+  <div id="calSuivi">
+    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-1">
+      <span class="small fw-semibold"><i class="bi bi-calendar-week me-1"></i>Choisir la date du prochain passage</span>
+      <span class="d-flex align-items-center gap-1">
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="calPrev" onclick="calSuiviDecaler(-1)"><i class="bi bi-chevron-left"></i></button>
+        <span class="small text-muted" id="calPeriode"></span>
+        <button type="button" class="btn btn-sm btn-outline-secondary py-0" onclick="calSuiviDecaler(1)">Plus loin <i class="bi bi-chevron-right"></i></button>
+      </span>
+    </div>
+    <div id="calSuggestions" class="d-flex flex-wrap gap-1 mb-2"></div>
+    <div id="calMessage" class="small text-muted mb-2"></div>
+    <div class="cal-grid mb-1">
+      <div class="cal-h">Lun</div><div class="cal-h">Mar</div><div class="cal-h">Mer</div><div class="cal-h">Jeu</div><div class="cal-h">Ven</div><div class="cal-h">Sam</div><div class="cal-h">Dim</div>
+    </div>
+    <div class="cal-grid" id="calGrille"><div class="small text-muted" style="grid-column:1/8">Chargement…</div></div>
+    <div class="leg small text-muted mt-2 d-flex flex-wrap gap-3">
+      <span><span class="sw" style="background:#e3f6e8;border-color:#5cb85c"></span>Tournée à moins de <b id="calRayon">30</b> km</span>
+      <span><span class="sw" style="background:#f4f4f4"></span>RDV plus loin</span>
+      <span><i class="bi bi-circle-fill text-danger" style="font-size:.5rem;vertical-align:2px"></i> passage déjà prévu chez ce client</span>
+      <a href="{{ url_for('agenda') }}" target="_blank" class="ms-auto text-decoration-none">Agenda complet <i class="bi bi-box-arrow-up-right"></i></a>
+    </div>
+    <div id="calDetail" class="mt-2"></div>
+  </div>
+</div>
+<script>
+(function(){
+  const URL_CAL = '{{ url_for("agenda_calendrier_suivi") }}';
+  const PAS = 42;              // 6 semaines affichées
+  let debutCal = null;         // lundi de la 1re semaine affichée (Date)
+  let cache = {};              // jour ISO -> données
+  let selection = null;
+  let ligneActive = null;
+
+  function iso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  function lundi(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); const w=(x.getDay()+6)%7; x.setDate(x.getDate()-w); return x; }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function fr(isoStr, long){ const [y,m,d]=isoStr.split('-').map(Number); const dt=new Date(y,m-1,d);
+    return dt.toLocaleDateString('fr-FR', long?{weekday:'long',day:'numeric',month:'long'}:{weekday:'short',day:'numeric',month:'short'}); }
+
+  window.suiviClientId = function(){
+    const card = document.getElementById('suivi-card');
+    if (card && card.dataset.clientId) return card.dataset.clientId;
+    const sel = document.querySelector('select[name=intervention_id]');
+    if (sel && sel.selectedOptions.length) return sel.selectedOptions[0].dataset.client || '';
+    return '';
+  };
+
+  window.afficherPlanningSuivi = function(forcer){
+    if (!debutCal) { const demain=new Date(); demain.setDate(demain.getDate()+1); debutCal = lundi(demain); }
+    if (forcer) cache = {};
+    charger();
+  };
+
+  window.calSuiviDecaler = function(sens){
+    const t = lundi(new Date()); const n = new Date(debutCal); n.setDate(n.getDate()+sens*PAS);
+    debutCal = n < t ? t : n; charger();
+  };
+
+  function charger(){
+    const grille = document.getElementById('calGrille');
+    const fin = new Date(debutCal); fin.setDate(fin.getDate()+PAS-1);
+    document.getElementById('calPeriode').textContent = debutCal.toLocaleDateString('fr-FR',{day:'numeric',month:'short'})+' → '+fin.toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
+    document.getElementById('calPrev').disabled = debutCal <= lundi(new Date());
+    grille.innerHTML = '<div class="small text-muted" style="grid-column:1/8">Chargement…</div>';
+    const cid = suiviClientId();
+    fetch(URL_CAL+'?jours='+PAS+'&debut='+iso(debutCal)+(cid?'&client_id='+encodeURIComponent(cid):''))
+      .then(r=>r.json()).then(data=>{
+        data.jours.forEach(j=>cache[j.date]=j);
+        document.getElementById('calRayon').textContent = data.rayon_km;
+        const msg = document.getElementById('calMessage');
+        msg.innerHTML = !cid ? '<i class="bi bi-info-circle me-1"></i>Sélectionnez l\'intervention pour voir les tournées proches du client.'
+          : (!data.client_geocode ? '<i class="bi bi-exclamation-triangle text-warning me-1"></i>Adresse du client non localisée : distances indisponibles (vérifiez l\'adresse de la fiche client).' : '');
+        dessiner(data);
+      }).catch(()=>{ grille.innerHTML = '<div class="small text-danger" style="grid-column:1/8">Impossible de charger le planning.</div>'; });
+  }
+
+  function dessiner(data){
+    let h = '';
+    data.jours.forEach(j=>{
+      const off = j.passe || j.dimanche;
+      let cls = 'cal-d' + (off?' off':(j.proche?' proche':(j.nb?' loin':''))) + (selection===j.date?' sel':'');
+      const [y,m,d] = j.date.split('-').map(Number);
+      const mois = d===1 ? ' '+new Date(y,m-1,d).toLocaleDateString('fr-FR',{month:'short'}) : '';
+      const dejaClient = j.rdv.some(r=>r.meme_client);
+      h += '<button type="button" class="'+cls+'" '+(off?'disabled':'')+' data-date="'+j.date+'" title="'+esc(fr(j.date,true))+'">'
+        + '<span class="n">'+d+mois+'</span>'
+        + (dejaClient?'<i class="bi bi-circle-fill client" style="font-size:.5rem"></i>':'')
+        + (j.nb?'<span class="m">'+j.nb+' RDV</span>':'')
+        + (j.proche?'<span class="m km">'+Math.round(j.detour_km)+' km</span>':'')
+        + '</button>';
+    });
+    const grille = document.getElementById('calGrille');
+    grille.innerHTML = h;
+    grille.querySelectorAll('.cal-d:not(.off)').forEach(b=>b.addEventListener('click',()=>choisir(b.dataset.date)));
+    const s = document.getElementById('calSuggestions');
+    s.innerHTML = data.suggestions.length
+      ? '<span class="small fw-semibold me-1 align-self-center"><i class="bi bi-stars text-success"></i> Dates suggérées :</span>' +
+        data.suggestions.map(x=>'<span class="sugg" data-date="'+x.date+'">'+esc(fr(x.date))+' · '+x.nb+' RDV à '+Math.round(x.detour_km)+' km</span>').join('')
+      : (suiviClientId() ? '<span class="small text-muted">Aucune tournée prévue à moins de '+data.rayon_km+' km sur cette période — essayez « Plus loin ».</span>' : '');
+    s.querySelectorAll('.sugg').forEach(b=>b.addEventListener('click',()=>choisir(b.dataset.date)));
+    if (selection && cache[selection]) detail(selection);
+  }
+
+  function detail(d){
+    const j = cache[d]; const box = document.getElementById('calDetail');
+    if (!j) { box.innerHTML=''; return; }
+    let h = '<div class="small fw-semibold mb-1">'+esc(fr(d,true))+' — '+(j.nb? j.nb+' RDV déjà prévu'+(j.nb>1?'s':'') : 'aucun RDV prévu')+'</div>';
+    if (j.nb) {
+      h += '<div class="table-responsive"><table class="table table-sm table-borderless mb-0 bg-white"><tbody>';
+      j.rdv.forEach(r=>{ h += '<tr'+(r.meme_client?' class="table-danger"':'')+'><td class="small text-nowrap">'+esc(r.heure)+'</td><td class="small">'+esc(r.client)
+        +(r.commune?' <span class="text-muted">('+esc(r.commune)+')</span>':'')+'</td><td class="small text-muted">'+esc(r.technicien)+'</td><td class="small text-nowrap text-muted">'+(r.km!=null?r.km+' km':'')+'</td></tr>'; });
+      h += '</tbody></table></div>';
+    }
+    box.innerHTML = h;
+  }
+
+  function lignes(){ return Array.from(document.querySelectorAll('#suiviBody .row')); }
+
+  function choisir(d){
+    let cible = null;
+    if (ligneActive && document.body.contains(ligneActive)) cible = ligneActive;
+    if (!cible) cible = lignes().find(r=>!r.querySelector('input[name="suivi_jour[]"]').value) || null;
+    if (!cible) {
+      if (lignes().length >= 3) { alert('Maximum 3 passages : cliquez d\'abord dans le passage à modifier.'); return; }
+      ajouterSuivi(); cible = lignes()[lignes().length-1];
+    }
+    cible.querySelector('input[name="suivi_jour[]"]').value = d;
+    ligneActive = cible;
+    selection = d;
+    document.querySelectorAll('#calGrille .cal-d').forEach(b=>b.classList.toggle('sel', b.dataset.date===d));
+    detail(d);
+    const h = cible.querySelector('input[name="suivi_heure[]"]'); h.classList.add('border-warning'); h.focus();
+  }
+
+  document.addEventListener('focusin', e=>{ const r = e.target.closest && e.target.closest('#suiviBody .row'); if (r) ligneActive = r; });
+
+  // Date choisie sans heure → on bloque l'envoi du formulaire
+  document.addEventListener('submit', e=>{
+    const manque = lignes().find(r=>r.querySelector('input[name="suivi_jour[]"]').value && !r.querySelector('input[name="suivi_heure[]"]').value);
+    if (manque) { e.preventDefault(); alert('Indiquez l\'heure du passage de suivi programmé.'); manque.querySelector('input[name="suivi_heure[]"]').focus(); }
+  }, true);
+
+  document.addEventListener('DOMContentLoaded', ()=>{
+    const sel = document.querySelector('select[name=intervention_id]');
+    if (sel) sel.addEventListener('change', ()=>{
+      const o = sel.selectedOptions[0]; const card = document.getElementById('suivi-card');
+      if (o && card) { card.dataset.clientId = o.dataset.client || ''; card.dataset.type = o.dataset.type || ''; card.dataset.technicien = o.dataset.technicien || ''; }
+      afficherPlanningSuivi(true);
+    });
+    afficherPlanningSuivi();
+  });
+})();
+</script>
