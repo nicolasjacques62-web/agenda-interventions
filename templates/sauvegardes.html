@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Sauvegardes{% endblock %}
+{% block page_title %}<i class="bi bi-database-check me-2"></i>Sauvegardes de la base{% endblock %}
+
+{% block content %}
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="card mb-3">
+      <div class="card-header"><i class="bi bi-calendar-check me-2"></i>Sauvegarde automatique</div>
+      <div class="card-body small">
+        <p class="mb-2">Chaque mois, le 1<sup>er</sup> à partir de 3 h, l'application envoie une copie de toute la base
+          (clients, interventions, bons, audits, demandes, propositions…) en pièce jointe à
+          <b>{{ email or 'adresse de contact non renseignée' }}</b>.</p>
+        <p class="mb-2">Prochaine sauvegarde automatique : <b>{{ prochaine.strftime('%d/%m/%Y') }}</b>.</p>
+        <p class="text-muted mb-3">La copie par e-mail ne contient ni les mots de passe ni les photos et documents volumineux.
+          Enregistrez chaque e-mail reçu dans le dossier CEPA (conservation au moins un an, NF EN 16636 § 6.4).</p>
+        <form method="POST" action="{{ url_for('sauvegarde_envoyer') }}">
+          <button class="btn btn-outline-primary btn-sm"><i class="bi bi-envelope-arrow-up me-1"></i>Envoyer une sauvegarde maintenant</button>
+        </form>
+      </div>
+    </div>
+    <div class="card mb-3">
+      <div class="card-header"><i class="bi bi-download me-2"></i>Sauvegarde complète</div>
+      <div class="card-body small">
+        <p class="mb-3">Fichier ZIP avec toutes les tables, photos et documents compris. À télécharger de temps en temps
+          (par exemple chaque trimestre) et à ranger sur votre PC ou un disque externe.</p>
+        <form method="POST" action="{{ url_for('sauvegarde_telecharger') }}">
+          <button class="btn btn-primary btn-sm"><i class="bi bi-file-earmark-zip me-1"></i>Télécharger la sauvegarde complète</button>
+        </form>
+        <div class="form-text">Peut prendre quelques secondes selon le nombre de photos.</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="card">
+      <div class="card-header"><i class="bi bi-journal-check me-2"></i>Journal des sauvegardes</div>
+      <div class="card-body p-0">
+        {% if journal %}
+        <div class="table-responsive"><table class="table table-sm mb-0 small align-middle">
+          <thead class="table-light"><tr><th>Date</th><th>Type</th><th class="text-end">Enreg.</th><th class="text-end">Taille</th><th>Résultat</th></tr></thead>
+          <tbody>{% for e in journal %}
+            <tr><td class="text-nowrap">{{ e.date[8:10] }}/{{ e.date[5:7] }}/{{ e.date[:4] }} {{ e.date[11:] }}</td><td>{{ e.type }}</td>
+              <td class="text-end">{{ e.enregistrements }}</td>
+              <td class="text-end text-nowrap">{{ '%.1f'|format(e.taille_ko / 1024) if e.taille_ko >= 1024 else e.taille_ko ~ ' Ko' }}{{ ' Mo' if e.taille_ko >= 1024 else '' }}</td>
+              <td>{% if e.ok %}<i class="bi bi-check-circle-fill text-success"></i>{% else %}<i class="bi bi-x-circle-fill text-danger"></i>{% endif %} {{ e.message }}</td></tr>
+          {% endfor %}</tbody>
+        </table></div>
+        {% else %}
+        <div class="text-center text-muted py-4 small">Aucune sauvegarde pour l'instant.</div>
+        {% endif %}
+      </div>
+    </div>
+    <div class="small text-muted mt-2"><i class="bi bi-info-circle me-1"></i>Ce journal sert de preuve pour l'auditeur : sauvegardes régulières et archivage des enregistrements.</div>
+  </div>
+</div>
+{% endblock %}
