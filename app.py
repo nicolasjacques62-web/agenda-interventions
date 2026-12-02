@@ -450,6 +450,59 @@ class BonIntervention(db.Model):
     niveau_risque = db.Column(db.String(20))
     risque_frequence = db.Column(db.String(30))   # clé GRILLE_FREQUENCES
     risque_gravite = db.Column(db.String(20))      # clé GRILLE_GRAVITES
+    # Résultat de la visite (NF EN 16636 § 5.10 à 5.12)
+    type_visite = db.Column(db.String(30))
+    efficacite = db.Column(db.String(20))
+    efficacite_commentaire = db.Column(db.Text)
+    delai_rentree = db.Column(db.String(20))
+    delai_rentree_detail = db.Column(db.String(150))
+    prochaine_visite = db.Column(db.Date)
+    postes_json = db.Column(db.Text)              # [{num, emplacement, etat, action, remarque}]
+
+    @property
+    def postes(self):
+        try:
+            v = json.loads(self.postes_json or '[]')
+            return v if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    @property
+    def postes_resume(self):
+        """Compteurs par état, pour le PDF et le portail."""
+        ps = self.postes
+        if not ps:
+            return ''
+        c = {}
+        for x in ps:
+            c[x.get('etat')] = c.get(x.get('etat'), 0) + 1
+        conso = c.get('partiel', 0) + c.get('total', 0)
+        parts = [f"{len(ps)} poste(s) contrôlé(s)", f"{conso} avec consommation"]
+        if c.get('capture'):
+            parts.append(f"{c['capture']} capture(s)")
+        if c.get('disparu') or c.get('abime'):
+            parts.append(f"{c.get('disparu', 0) + c.get('abime', 0)} disparu(s) / abîmé(s)")
+        return ' · '.join(parts)
+
+    def _lib(self, liste, val):
+        return dict(liste).get(val, val or '')
+
+    @property
+    def type_visite_label(self): return self._lib(BON_TYPES_VISITE, self.type_visite)
+    @property
+    def efficacite_label(self): return self._lib(BON_EFFICACITES, self.efficacite)
+    @property
+    def efficacite_couleur(self):
+        return {'atteinte': 'success', 'partielle': 'warning', 'non_atteinte': 'danger'}.get(self.efficacite, 'secondary')
+    @property
+    def delai_rentree_label(self):
+        if self.delai_rentree == 'autre':
+            return self.delai_rentree_detail or 'Voir consignes'
+        lib = self._lib(BON_DELAIS_RENTREE, self.delai_rentree)
+        return lib + (f" — {self.delai_rentree_detail}" if self.delai_rentree_detail and lib else '')
+    @property
+    def a_resultat(self):
+        return bool(self.type_visite or self.efficacite or self.delai_rentree or self.prochaine_visite or self.postes)
 
     @property
     def statut_label(self):
@@ -477,6 +530,19 @@ class BonIntervention(db.Model):
     def risque_gravite_label(self):
         return _label_grille(self.risque_gravite, GRILLE_GRAVITES)
 
+
+BON_TYPES_VISITE = [('mise_en_place', 'Mise en place du dispositif'), ('surveillance', 'Visite de surveillance / contrôle'),
+                    ('traitement', 'Traitement curatif'), ('inspection', 'Inspection / diagnostic'),
+                    ('controle_efficacite', "Contrôle d'efficacité"), ('ponctuelle', 'Intervention ponctuelle')]
+BON_EFFICACITES = [('atteinte', 'Objectif atteint'), ('partielle', 'Objectif partiellement atteint'),
+                   ('non_atteinte', 'Objectif non atteint'), ('a_evaluer', 'À évaluer au prochain passage')]
+BON_DELAIS_RENTREE = [('aucun', 'Aucun (pas de restriction)'), ('1h', '1 heure'), ('2h', '2 heures'),
+                      ('4h', '4 heures'), ('12h', '12 heures'), ('24h', '24 heures'), ('autre', 'Autre (préciser)')]
+POSTE_ETATS = [('intact', 'Intact'), ('partiel', 'Consommation partielle'),
+               ('total', 'Consommation totale'), ('capture', 'Capture (piège)'), ('disparu', 'Disparu'),
+               ('abime', 'Abîmé'), ('inaccessible', 'Inaccessible')]
+POSTE_ACTIONS = [('rien', 'Aucune'), ('reappate', 'Réappâté'), ('remplace', 'Poste remplacé'),
+                 ('nettoye', 'Nettoyé'), ('ajoute', 'Poste ajouté'), ('retire', 'Poste retiré')]
 
 NUISIBLES_TYPES = [
     ('rongeurs',   'Rongeurs (rats / souris)'),
@@ -1559,6 +1625,48 @@ def generer_pdf(bon, inclure_photos=True, inclure_logos=True):
     if bon.recommandations:
         elems.append(Paragraph("Recommandations :", s_h))
         elems.append(Paragraph(bon.recommandations.replace('\n', '<br/>'), s_n))
+        elems.append(Spacer(1, 0.3*cm))
+
+    # ── Résultat de la visite (NF EN 16636 § 5.10 à 5.12) ──
+    if bon.a_resultat:
+        elems.append(Paragraph("Résultat de la visite :", s_h))
+        s_c8 = ParagraphStyle('rv', parent=styles['Normal'], fontSize=8.5, leading=10.5)
+        from xml.sax.saxutils import escape as _esc_rv
+        lignes = []
+        if bon.type_visite:
+            lignes.append(['Type de visite', bon.type_visite_label])
+        if bon.efficacite:
+            lignes.append(['Efficacité du traitement', bon.efficacite_label +
+                           (f" — {bon.efficacite_commentaire}" if bon.efficacite_commentaire else '')])
+        if bon.delai_rentree:
+            lignes.append(['Délai de rentrée', bon.delai_rentree_label])
+        if bon.postes:
+            lignes.append(['Postes', bon.postes_resume])
+        if bon.prochaine_visite:
+            lignes.append(['Prochaine visite recommandée', bon.prochaine_visite.strftime('%d/%m/%Y')])
+        if lignes:
+            tr = Table([[Paragraph(f'<b>{a}</b>', s_c8), Paragraph(_esc_rv(str(v)).replace('\n', '<br/>'), s_c8)]
+                        for a, v in lignes], colWidths=[5*cm, 12.5*cm])
+            tr.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.grey),
+                                    ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f0f6fa')),
+                                    ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 4)]))
+            elems.append(tr)
+        if bon.postes:
+            et, ac = dict(POSTE_ETATS), dict(POSTE_ACTIONS)
+            fonds = {'partiel': '#fff3cd', 'total': '#f8d7da', 'capture': '#f8d7da', 'disparu': '#e2e3e5', 'abime': '#e2e3e5'}
+            rows = [[Paragraph(f'<b>{h}</b>', s_c8) for h in ('N°', 'Emplacement', 'État', 'Action', 'Remarque')]]
+            st = [('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f0f6fa')),
+                  ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 3)]
+            for i, x in enumerate(bon.postes, 1):
+                rows.append([Paragraph(_esc_rv(str(x.get('num', ''))), s_c8), Paragraph(_esc_rv(str(x.get('emplacement', ''))), s_c8),
+                             Paragraph(et.get(x.get('etat'), ''), s_c8), Paragraph(ac.get(x.get('action'), ''), s_c8),
+                             Paragraph(_esc_rv(str(x.get('remarque', ''))), s_c8)])
+                if x.get('etat') in fonds:
+                    st.append(('BACKGROUND', (2, i), (2, i), colors.HexColor(fonds[x['etat']])))
+            tp = Table(rows, colWidths=[1.4*cm, 5*cm, 3.6*cm, 3*cm, 4.5*cm], repeatRows=1)
+            tp.setStyle(TableStyle(st))
+            elems.append(Spacer(1, 0.15*cm))
+            elems.append(tp)
         elems.append(Spacer(1, 0.3*cm))
 
     # ── Photos du bon d'intervention ──
@@ -4290,6 +4398,7 @@ def bon_nouveau():
             niveau_risque=request.form.get('niveau_risque', '').strip() or None,
             risque_frequence=request.form.get('risque_frequence', '').strip() or None,
             risque_gravite=request.form.get('risque_gravite', '').strip() or None,
+            **_resultat_visite_form(request.form),
         )
         db.session.add(b)
         inter.statut = 'terminee'
@@ -4320,8 +4429,13 @@ def bon_nouveau():
         Intervention.id.notin_(existing_ids)
     ).order_by(Intervention.date_planifiee.desc()).all()
     selected_intervention = Intervention.query.get(int(iid)) if iid else None
+    pv = _prochaine_visite_prevue(selected_intervention)
     return render_template('bons/create.html', bon=None, interventions=interventions,
                            iid=int(iid) if iid else None, intervention=selected_intervention, materiaux=[],
+                           postes_init=_postes_precedents(selected_intervention),
+                           prochaine_init=pv.strftime('%Y-%m-%d') if pv else '',
+                           types_visite=BON_TYPES_VISITE, efficacites=BON_EFFICACITES,
+                           delais_rentree=BON_DELAIS_RENTREE, poste_etats=POSTE_ETATS, poste_actions=POSTE_ACTIONS,
                            travaux_modeles=TRAVAUX_MODELES,
                            preconisations_modeles=PRECONISATIONS_MODELES,
                            amdec_modeles=AMDEC_MODELES,
@@ -4338,6 +4452,7 @@ def bon_detail(id):
     b = BonIntervention.query.get_or_404(id)
     mats = json.loads(b.materiaux_utilises) if b.materiaux_utilises else []
     return render_template('bons/detail.html', bon=b, materiaux=mats,
+                           poste_etats=POSTE_ETATS, poste_actions=POSTE_ACTIONS,
                            show_amsom=_est_client_amsom(b.intervention.client))
 
 @app.route('/bons/<int:id>/signer', methods=['POST'])
@@ -4372,6 +4487,8 @@ def bon_modifier(id):
         b.niveau_risque = request.form.get('niveau_risque', '').strip() or None
         b.risque_frequence = request.form.get('risque_frequence', '').strip() or None
         b.risque_gravite = request.form.get('risque_gravite', '').strip() or None
+        for k, v in _resultat_visite_form(request.form).items():
+            setattr(b, k, v)
         dc = (request.form.get('date_creation') or '').strip()
         if dc:
             try:
@@ -4423,8 +4540,13 @@ def bon_modifier(id):
             flash('Bon mis à jour.', 'success')
         return redirect(url_for('bon_modifier', id=id))
     mats = json.loads(b.materiaux_utilises) if b.materiaux_utilises else []
+    pv = b.prochaine_visite or _prochaine_visite_prevue(b.intervention)
     return render_template('bons/create.html', bon=b, intervention=b.intervention,
                            interventions=[], iid=b.intervention_id, materiaux=mats,
+                           postes_init=b.postes or _postes_precedents(b.intervention),
+                           prochaine_init=pv.strftime('%Y-%m-%d') if pv else '',
+                           types_visite=BON_TYPES_VISITE, efficacites=BON_EFFICACITES,
+                           delais_rentree=BON_DELAIS_RENTREE, poste_etats=POSTE_ETATS, poste_actions=POSTE_ACTIONS,
                            travaux_modeles=TRAVAUX_MODELES,
                            preconisations_modeles=PRECONISATIONS_MODELES,
                            amdec_modeles=AMDEC_MODELES,
@@ -4435,6 +4557,66 @@ def bon_modifier(id):
                            grille_niveaux=GRILLE_NIVEAUX,
                            techniciens=get_param('techniciens', ''),
                            types_inter=get_param('types_intervention', ''))
+
+def _resultat_visite_form(form):
+    """Champs « Résultat de la visite » du bon (§ 5.10 à 5.12)."""
+    def choix(k, liste):
+        v = (form.get(k) or '').strip()
+        return v if v in dict(liste) else None
+    try:
+        pv = datetime.strptime(form.get('prochaine_visite', ''), '%Y-%m-%d').date()
+    except ValueError:
+        pv = None
+    postes = []
+    for num, empl, etat, action, rem in zip(form.getlist('poste_num[]'), form.getlist('poste_emplacement[]'),
+                                            form.getlist('poste_etat[]'), form.getlist('poste_action[]'),
+                                            form.getlist('poste_remarque[]')):
+        if not (num.strip() or empl.strip()):
+            continue
+        postes.append({'num': num.strip()[:20], 'emplacement': empl.strip()[:120],
+                       'etat': etat if etat in dict(POSTE_ETATS) else 'intact',
+                       'action': action if action in dict(POSTE_ACTIONS) else 'rien',
+                       'remarque': rem.strip()[:200]})
+    return dict(type_visite=choix('type_visite', BON_TYPES_VISITE), efficacite=choix('efficacite', BON_EFFICACITES),
+                efficacite_commentaire=(form.get('efficacite_commentaire') or '').strip(),
+                delai_rentree=choix('delai_rentree', BON_DELAIS_RENTREE),
+                delai_rentree_detail=(form.get('delai_rentree_detail') or '').strip()[:150],
+                prochaine_visite=pv, postes_json=json.dumps(postes, ensure_ascii=False) if postes else None)
+
+
+def _postes_precedents(inter):
+    """Postes du dernier bon du même client à la même adresse (états remis à « intact »)."""
+    if not inter:
+        return []
+    q = (BonIntervention.query.join(Intervention, BonIntervention.intervention_id == Intervention.id)
+         .filter(Intervention.client_id == inter.client_id, Intervention.id != inter.id,
+                 BonIntervention.postes_json.isnot(None)))
+    adr = _adr_norm(inter.adresse or '')
+    for b in q.order_by(Intervention.date_planifiee.desc()).limit(20):
+        if adr and _adr_norm(b.intervention.adresse or '') != adr:
+            continue
+        return [{'num': x.get('num', ''), 'emplacement': x.get('emplacement', ''), 'etat': 'intact',
+                 'action': 'rien', 'remarque': ''} for x in b.postes if x.get('action') != 'retire']
+    return []
+
+
+def _prochaine_visite_prevue(inter):
+    if not inter:
+        return None
+    n = (Intervention.query.filter(Intervention.client_id == inter.client_id,
+                                   Intervention.date_planifiee > inter.date_planifiee,
+                                   Intervention.statut.in_(['planifiee', 'en_cours']))
+         .order_by(Intervention.date_planifiee).first())
+    return n.date_planifiee.date() if n else None
+
+
+@app.route('/bons/api/resultat-precedent')
+@login_required
+def bon_api_resultat_precedent():
+    inter = Intervention.query.get(request.args.get('intervention_id', type=int) or 0)
+    pv = _prochaine_visite_prevue(inter)
+    return jsonify({'postes': _postes_precedents(inter), 'prochaine_visite': pv.strftime('%Y-%m-%d') if pv else ''})
+
 
 def _extract_mats(req):
     desig = req.form.getlist('mat_designation[]')
@@ -6993,6 +7175,13 @@ def init_db():
             "ALTER TABLE clients ADD COLUMN IF NOT EXISTS longitude FLOAT",
             "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS signature_image TEXT",
             "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS signature_technicien TEXT",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS type_visite VARCHAR(30)",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS efficacite VARCHAR(20)",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS efficacite_commentaire TEXT",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS delai_rentree VARCHAR(20)",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS delai_rentree_detail VARCHAR(150)",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS prochaine_visite DATE",
+            "ALTER TABLE bons_intervention ADD COLUMN IF NOT EXISTS postes_json TEXT",
             "ALTER TABLE clients ADD COLUMN IF NOT EXISTS notifs_actives BOOLEAN DEFAULT TRUE",
             "ALTER TABLE clients ADD COLUMN IF NOT EXISTS sms_actif BOOLEAN DEFAULT FALSE",
             "ALTER TABLE clients ADD COLUMN IF NOT EXISTS reset_token VARCHAR(64)",
