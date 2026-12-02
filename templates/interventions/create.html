@@ -30,7 +30,7 @@
           <div class="col-12">
             <label class="form-label fw-semibold">Adresse d'intervention</label>
             <textarea name="adresse" id="adresseInter" class="form-control" rows="2"
-                      placeholder="Adresse du site où se déroule l'intervention">{{ (intervention.adresse or '') if intervention else '' }}</textarea>
+                      placeholder="Adresse du site où se déroule l'intervention">{{ (intervention.adresse or '') if intervention else (pre.adresse or '') }}</textarea>
             <div class="form-text">Pré-remplie avec l'adresse du client si disponible — modifiable si le site diffère.</div>
           </div>
           <div class="col-md-6">
@@ -49,14 +49,14 @@
           <div class="col-12">
             <label class="form-label fw-semibold">Titre <span class="text-danger">*</span></label>
             <input type="text" name="titre" class="form-control" required
-                   value="{{ intervention.titre if intervention else '' }}"
+                   value="{{ intervention.titre if intervention else (pre.titre or '') }}"
                    placeholder="Ex : Diagnostic, Installation, Maintenance…">
           </div>
           <div class="col-md-6">
             <label class="form-label fw-semibold">Type d'intervention</label>
             <input type="text" name="type_intervention" class="form-control"
                    list="types-list"
-                   value="{{ (intervention.type_intervention or '') if intervention else '' }}">
+                   value="{{ (intervention.type_intervention or '') if intervention else (pre.type_intervention or '') }}">
             <datalist id="types-list">
               {% for t in types_inter.split(',') if t.strip() %}
                 <option value="{{ t.strip() }}">
@@ -85,17 +85,17 @@
           <div class="col-md-6">
             <label class="form-label fw-semibold">Date et heure <span class="text-danger">*</span></label>
             <input type="datetime-local" name="date_planifiee" class="form-control" required
-                   value="{{ intervention.date_planifiee.strftime('%Y-%m-%dT%H:%M') if intervention else '' }}">
+                   value="{{ intervention.date_planifiee.strftime('%Y-%m-%dT%H:%M') if intervention else (pre.date_planifiee or '') }}">
           </div>
           <div class="col-md-3">
             <label class="form-label fw-semibold">Durée (min)</label>
             <input type="number" name="duree_estimee" class="form-control" min="15" step="15"
-                   value="{{ intervention.duree_estimee if intervention else 60 }}">
+                   value="{{ intervention.duree_estimee if intervention else (pre.duree_estimee or 60) }}">
           </div>
           <div class="col-md-3">
             <label class="form-label fw-semibold">Technicien</label>
             <input type="text" name="technicien" class="form-control" list="tech-list"
-                   value="{{ (intervention.technicien or '') if intervention else '' }}">
+                   value="{{ (intervention.technicien or '') if intervention else (pre.technicien or '') }}">
             <datalist id="tech-list">
               {% for t in techniciens.split(',') if t.strip() %}
                 <option value="{{ t.strip() }}">
