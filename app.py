@@ -843,6 +843,114 @@ class PatrimoineLogement(db.Model):
             return False
         return self.batiment.strip().upper().startswith(self.numero_voirie.strip().upper())
 
+
+# ─── DEMANDES CLIENTS (fiche de contact — CEPA / NF EN 16636 § 5.1) ─────────
+DEMANDE_MODES = [('telephone', 'Téléphone'), ('email', 'E-mail'), ('internet', 'Site internet / formulaire'),
+                 ('visite', 'Visite / sur place'), ('recommandation', 'Recommandation'), ('autre', 'Autre')]
+DEMANDE_TYPES_CLIENT = [('particulier', 'Particulier'), ('bailleur', 'Bailleur / syndic / copropriété'),
+                        ('restauration', 'Restauration / métiers de bouche'), ('agro', 'Industrie agroalimentaire'),
+                        ('public', 'Collectivité / établissement public'), ('sante', 'Santé / EHPAD'),
+                        ('enseignement', 'Enseignement / petite enfance'), ('industrie', 'Industrie / logistique'),
+                        ('commerce', 'Commerce / bureaux'), ('autre', 'Autre')]
+DEMANDE_CONTRATS = [('ponctuel', 'Intervention ponctuelle'), ('annuel', 'Contrat annuel'),
+                    ('a_definir', 'À définir après diagnostic')]
+DEMANDE_URGENCES = [('normale', 'Normale'), ('rapide', 'Sous 48 h'), ('urgente', 'Urgente (jour même)')]
+DEMANDE_STATUTS = [('a_traiter', 'À traiter', 'warning'), ('audit', 'Diagnostic programmé / fait', 'info'),
+                   ('intervention', 'Intervention programmée', 'primary'), ('devis', 'Devis envoyé', 'secondary'),
+                   ('sans_suite', 'Sans suite', 'dark')]
+DEMANDE_NIVEAUX = [('', '—'), ('faible', 'Faible'), ('moyen', 'Moyen'), ('eleve', 'Élevé'), ('critique', 'Critique')]
+# Type de site proposé dans l'audit à partir du type de client de la demande
+_DEMANDE_TYPE_SITE = {'particulier': 'Habitation', 'bailleur': 'Habitat collectif', 'restauration': 'Restaurant',
+                      'agro': 'Industrie agroalimentaire', 'public': 'Établissement public', 'sante': 'EHPAD / santé',
+                      'enseignement': 'Établissement scolaire', 'industrie': 'Entrepôt / industrie',
+                      'commerce': 'Commerce'}
+
+
+class DemandeClient(db.Model):
+    """Fiche de contact : trace de la demande initiale du client avant toute
+    intervention (exigence 5.1 de la NF EN 16636 / référentiel CEPA)."""
+    __tablename__ = 'demandes_clients'
+    id = db.Column(db.Integer, primary_key=True)
+    reference = db.Column(db.String(20), unique=True)
+    date_contact = db.Column(db.DateTime, default=datetime.now)
+    mode_contact = db.Column(db.String(20), default='telephone')
+    recu_par = db.Column(db.String(100))
+    client_id = db.Column(db.Integer, db.ForeignKey('clients.id'), index=True)
+    # Coordonnées du demandeur (prospect, ou copie de la fiche client)
+    contact_nom = db.Column(db.String(150))
+    contact_fonction = db.Column(db.String(100))
+    societe = db.Column(db.String(150))
+    telephone = db.Column(db.String(30))
+    email = db.Column(db.String(120))
+    adresse = db.Column(db.Text)
+    code_postal = db.Column(db.String(10))
+    ville = db.Column(db.String(100))
+    adresse_site = db.Column(db.Text)            # lieu(x) d'intervention si différent
+    # Contexte du site
+    type_client = db.Column(db.String(30))
+    activite = db.Column(db.String(150))
+    exigences = db.Column(db.Text)               # HACCP, cahier des charges, audits clients…
+    nuisibles_json = db.Column(db.Text, default='[]')  # [{type, niveau, zones}]
+    description = db.Column(db.Text)             # demande exprimée par le client
+    specificites_site = db.Column(db.Text)       # accès, horaires, animaux, enfants, denrées…
+    risques = db.Column(db.Text)                 # risques pour le client, les tiers, l'environnement
+    contrat_envisage = db.Column(db.String(20), default='a_definir')
+    urgence = db.Column(db.String(20), default='normale')
+    # Suite donnée
+    statut = db.Column(db.String(20), default='a_traiter')
+    audit_id = db.Column(db.Integer, db.ForeignKey('audits_clients.id'))
+    intervention_id = db.Column(db.Integer, db.ForeignKey('interventions.id'))
+    commentaires = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    client = db.relationship('Client', backref=db.backref('demandes', lazy=True))
+    audit = db.relationship('AuditClient')
+    intervention = db.relationship('Intervention')
+
+    @property
+    def nuisibles(self):
+        try:
+            v = json.loads(self.nuisibles_json or '[]')
+            return v if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    @property
+    def nuisibles_libelles(self):
+        lib = dict(NUISIBLES_TYPES)
+        return [lib.get(n.get('type'), n.get('type')) for n in self.nuisibles]
+
+    @property
+    def demandeur(self):
+        if self.client:
+            return self.client.nom_affichage
+        return self.societe or self.contact_nom or '—'
+
+    @property
+    def adresse_complete(self):
+        cp_ville = ' '.join(p for p in [self.code_postal, self.ville] if p)
+        return ', '.join(p for p in [(self.adresse or '').strip(), cp_ville] if p)
+
+    @property
+    def adresse_intervention(self):
+        return (self.adresse_site or '').strip() or self.adresse_complete
+
+    def _lib(self, liste, val):
+        return dict((x[0], x[1]) for x in liste).get(val, val or '—')
+
+    @property
+    def mode_label(self): return self._lib(DEMANDE_MODES, self.mode_contact)
+    @property
+    def type_client_label(self): return self._lib(DEMANDE_TYPES_CLIENT, self.type_client)
+    @property
+    def contrat_label(self): return self._lib(DEMANDE_CONTRATS, self.contrat_envisage)
+    @property
+    def urgence_label(self): return self._lib(DEMANDE_URGENCES, self.urgence)
+    @property
+    def statut_label(self): return self._lib(DEMANDE_STATUTS, self.statut)
+    @property
+    def statut_couleur(self):
+        return next((s[2] for s in DEMANDE_STATUTS if s[0] == self.statut), 'secondary')
+
 # ─── HELPERS ──────────────────────────────────────────────────────────────────
 
 # Noms français des jours et mois (indépendant de la locale système)
@@ -872,7 +980,12 @@ def inject_notes_rapides_count():
         n = NoteRapide.query.filter_by(statut='nouvelle').count()
     except Exception:
         n = 0
-    return dict(notes_rapides_a_traiter=n)
+    try:
+        d = DemandeClient.query.filter_by(statut='a_traiter').count() if current_user.is_authenticated else 0
+    except Exception:
+        db.session.rollback()
+        d = 0
+    return dict(notes_rapides_a_traiter=n, demandes_a_traiter=d)
 
 def get_param(cle, defaut=''):
     # Priorité : variable d'environnement > base de données (mise en cache le
@@ -3192,6 +3305,16 @@ def _purger_donnees_client(client):
         Intervention.query.filter(Intervention.intervention_origine_id.in_(intervention_ids)) \
             .update({Intervention.intervention_origine_id: None}, synchronize_session=False)
 
+    # Demandes clients (fiches de contact) : on garde la trace, détachée du client
+    demande_filtre = (DemandeClient.client_id == client_id)
+    if intervention_ids:
+        demande_filtre = db.or_(demande_filtre, DemandeClient.intervention_id.in_(intervention_ids))
+    if audit_ids:
+        demande_filtre = db.or_(demande_filtre, DemandeClient.audit_id.in_(audit_ids))
+    DemandeClient.query.filter(demande_filtre).update(
+        {DemandeClient.client_id: None, DemandeClient.intervention_id: None, DemandeClient.audit_id: None},
+        synchronize_session=False)
+
     # Bons d'intervention puis interventions
     if bon_ids:
         BonIntervention.query.filter(BonIntervention.id.in_(bon_ids)).delete(synchronize_session=False)
@@ -3787,6 +3910,7 @@ def intervention_nouvelle():
         )
         db.session.add(i)
         db.session.commit()
+        _lier_demande(request.form.get('demande_id'), client_id=client_id, intervention_id=i.id)
         note_rapide_id = request.form.get('note_rapide_id', '').strip()
         if note_rapide_id:
             note = NoteRapide.query.get(int(note_rapide_id))
@@ -3838,10 +3962,22 @@ def intervention_nouvelle():
                                              minute=modele.date_planifiee.minute).strftime('%Y-%m-%dT%H:%M')
         except ValueError:
             pass
+    # Depuis une demande client (fiche de contact) : ?demande=<id>
+    dem = DemandeClient.query.get(request.args.get('demande', type=int) or 0)
+    if dem and dem.client_id:
+        cid = dem.client_id
+        nuis = ', '.join(dem.nuisibles_libelles)
+        pre = {'adresse': dem.adresse_intervention or _adresse_client(dem.client),
+               'titre': (nuis or 'Intervention') + (f' — {dem.client.nom_affichage}' if dem.client else ''),
+               'description': '\n'.join(p for p in [dem.description, dem.specificites_site and
+                                                      'Spécificités du site : ' + dem.specificites_site] if p),
+               'priorite': 'urgente' if dem.urgence in ('urgente', 'rapide') else 'normale'}
+    else:
+        dem = None
     return render_template('interventions/create.html', intervention=None,
                            clients=clients, cid=int(cid) if cid else None,
                            techniciens=techniciens, types_inter=types_inter,
-                           contacts_map=contacts_map, note=note, pre=pre)
+                           contacts_map=contacts_map, note=note, pre=pre, demande=dem)
 
 @app.route('/interventions/<int:id>')
 @login_required
@@ -3906,6 +4042,8 @@ def intervention_statut(id):
 def intervention_supprimer(id):
     i = Intervention.query.get_or_404(id)
     outlook_event_id = i.outlook_event_id
+    DemandeClient.query.filter_by(intervention_id=i.id).update(
+        {DemandeClient.intervention_id: None}, synchronize_session=False)
     db.session.delete(i)
     db.session.commit()
     _outlook_supprimer_evenement_async(outlook_event_id)
@@ -4567,6 +4705,7 @@ def audit_nouveau(id):
         db.session.add(audit)
         db.session.commit()
         _sauvegarder_amdec_lignes(request.form, client_id=id, audit_id=audit.id)
+        _lier_demande(request.form.get('demande_id'), client_id=id, audit_id=audit.id)
         _creer_interventions_suivi(
             request.form, client_id=id, adresse_defaut=_adresse_client(client),
             technicien_defaut=audit.technicien or '',
@@ -4575,7 +4714,12 @@ def audit_nouveau(id):
         return redirect(url_for('audit_detail', id=audit.id))
     techniciens = get_param('techniciens', '')
     today = datetime.now().date().strftime('%Y-%m-%d')
-    return render_template('audits/form.html', client=client, audit=None,
+    # Depuis une demande client : type de site et nuisibles signalés repris
+    dem = DemandeClient.query.get(request.args.get('demande', type=int) or 0)
+    if dem and dem.client_id not in (None, id):
+        dem = None
+    return render_template('audits/form.html', client=client, audit=None, demande=dem,
+                           prefill_nuisibles=dem.nuisibles if dem else [],
                            nuisibles_types=NUISIBLES_TYPES, techniciens=techniciens,
                            types_inter=get_param('types_intervention', ''),
                            adresse_client=_adresse_client(client),
@@ -4585,7 +4729,8 @@ def audit_nouveau(id):
                            grille_frequences=GRILLE_FREQUENCES, grille_gravites=GRILLE_GRAVITES,
                            grille_niveaux=GRILLE_NIVEAUX,
                            prefill_batiment=request.args.get('batiment', '').strip(),
-                           prefill_type_site=request.args.get('type_site', '').strip())
+                           prefill_type_site=request.args.get('type_site', '').strip()
+                               or (_DEMANDE_TYPE_SITE.get(dem.type_client, '') if dem else ''))
 
 @app.route('/audits/<int:id>')
 @login_required
@@ -4652,6 +4797,8 @@ def audit_finaliser(id):
 def audit_supprimer(id):
     audit = AuditClient.query.get_or_404(id)
     cid = audit.client_id
+    DemandeClient.query.filter_by(audit_id=audit.id).update(
+        {DemandeClient.audit_id: None}, synchronize_session=False)
     db.session.delete(audit)
     db.session.commit()
     flash('Audit supprimé.', 'info')
@@ -4668,6 +4815,292 @@ def audit_pdf(id):
     except Exception as e:
         flash(f'Erreur PDF : {e}', 'danger')
         return redirect(url_for('audit_detail', id=id))
+
+# ─── DEMANDES CLIENTS (fiche de contact CEPA § 5.1) ──────────────────────────
+
+def _lier_demande(demande_id, client_id=None, audit_id=None, intervention_id=None):
+    """Rattache un audit / une intervention créé(e) depuis une demande client."""
+    try:
+        dem = DemandeClient.query.get(int(demande_id or 0))
+    except (TypeError, ValueError):
+        return
+    if not dem or (dem.client_id and client_id and dem.client_id != client_id):
+        return
+    if client_id and not dem.client_id:
+        dem.client_id = client_id
+    if audit_id:
+        dem.audit_id = audit_id
+        if dem.statut == 'a_traiter':
+            dem.statut = 'audit'
+    if intervention_id:
+        dem.intervention_id = intervention_id
+        if dem.statut in ('a_traiter', 'audit'):
+            dem.statut = 'intervention'
+    db.session.commit()
+
+
+def _parse_demande_form(form):
+    def txt(k): return (form.get(k) or '').strip()
+    try:
+        dc = datetime.strptime(form.get('date_contact', ''), '%Y-%m-%dT%H:%M')
+    except ValueError:
+        dc = datetime.now().replace(second=0, microsecond=0)
+    nuisibles = []
+    for key, _label in NUISIBLES_TYPES:
+        if form.get(f'nuis_{key}'):
+            niveau = form.get(f'nuis_{key}_niveau', '')
+            nuisibles.append({'type': key,
+                              'niveau': niveau if niveau in dict(DEMANDE_NIVEAUX) else '',
+                              'zones': txt(f'nuis_{key}_zones')})
+    def choix(k, liste, defaut):
+        v = form.get(k, defaut)
+        return v if v in [x[0] for x in liste] else defaut
+    cid = form.get('client_id', type=int)
+    return dict(
+        date_contact=dc, mode_contact=choix('mode_contact', DEMANDE_MODES, 'telephone'),
+        recu_par=txt('recu_par'),
+        client_id=cid if cid and Client.query.get(cid) else None,
+        contact_nom=txt('contact_nom'), contact_fonction=txt('contact_fonction'), societe=txt('societe'),
+        telephone=txt('telephone'), email=txt('email'), adresse=txt('adresse'),
+        code_postal=txt('code_postal'), ville=txt('ville'), adresse_site=txt('adresse_site'),
+        type_client=choix('type_client', DEMANDE_TYPES_CLIENT, 'particulier'), activite=txt('activite'),
+        exigences=txt('exigences'), nuisibles_json=json.dumps(nuisibles, ensure_ascii=False),
+        description=txt('description'), specificites_site=txt('specificites_site'), risques=txt('risques'),
+        contrat_envisage=choix('contrat_envisage', DEMANDE_CONTRATS, 'a_definir'),
+        urgence=choix('urgence', DEMANDE_URGENCES, 'normale'),
+        statut=choix('statut', DEMANDE_STATUTS, 'a_traiter'), commentaires=txt('commentaires'),
+    )
+
+
+def _demande_form_ctx(demande, client=None):
+    return dict(demande=demande, client=client,
+                clients=Client.query.filter_by(actif=True).order_by(Client.nom).all(),
+                nuisibles_types=NUISIBLES_TYPES, modes=DEMANDE_MODES, types_client=DEMANDE_TYPES_CLIENT,
+                contrats=DEMANDE_CONTRATS, urgences=DEMANDE_URGENCES, statuts=DEMANDE_STATUTS,
+                niveaux=DEMANDE_NIVEAUX, techniciens=get_param('techniciens', ''),
+                maintenant=datetime.now().strftime('%Y-%m-%dT%H:%M'))
+
+
+@app.route('/demandes')
+@login_required
+def demandes_liste():
+    statut = request.args.get('statut', 'ouvertes')
+    q = DemandeClient.query
+    if statut == 'ouvertes':
+        q = q.filter(DemandeClient.statut == 'a_traiter')
+    elif statut in [s[0] for s in DEMANDE_STATUTS]:
+        q = q.filter(DemandeClient.statut == statut)
+    demandes = q.order_by(DemandeClient.date_contact.desc()).limit(300).all()
+    compte = dict(db.session.query(DemandeClient.statut, db.func.count(DemandeClient.id))
+                  .group_by(DemandeClient.statut).all())
+    return render_template('demandes/liste.html', demandes=demandes, statut=statut,
+                           statuts=DEMANDE_STATUTS, compte=compte)
+
+
+@app.route('/demandes/nouvelle', methods=['GET', 'POST'])
+@login_required
+def demande_nouvelle():
+    if request.method == 'POST':
+        data = _parse_demande_form(request.form)
+        dem = DemandeClient(reference=next_ref(DemandeClient, 'DEM'), **data)
+        db.session.add(dem)
+        db.session.commit()
+        flash(f'Demande {dem.reference} enregistrée.', 'success')
+        return redirect(url_for('demande_detail', id=dem.id))
+    client = Client.query.get(request.args.get('client_id', type=int) or 0)
+    dem = None
+    if client:
+        # Coordonnées reprises de la fiche client (modifiables)
+        dem = DemandeClient(client_id=client.id,
+                            contact_nom=client.nom_complet, societe=client.societe,
+                            telephone=client.telephone, email=client.email, adresse=client.adresse,
+                            code_postal=client.code_postal, ville=client.ville,
+                            type_client='particulier' if client.type_client == 'particulier' else '')
+    ctx = _demande_form_ctx(dem, client)
+    ctx['nouvelle'] = True
+    return render_template('demandes/form.html', **ctx)
+
+
+@app.route('/demandes/<int:id>')
+@login_required
+def demande_detail(id):
+    dem = DemandeClient.query.get_or_404(id)
+    return render_template('demandes/detail.html', demande=dem, niveaux=dict(DEMANDE_NIVEAUX),
+                           statuts=DEMANDE_STATUTS)
+
+
+@app.route('/demandes/<int:id>/modifier', methods=['GET', 'POST'])
+@login_required
+def demande_modifier(id):
+    dem = DemandeClient.query.get_or_404(id)
+    if request.method == 'POST':
+        for k, v in _parse_demande_form(request.form).items():
+            setattr(dem, k, v)
+        db.session.commit()
+        flash('Demande mise à jour.', 'success')
+        return redirect(url_for('demande_detail', id=id))
+    ctx = _demande_form_ctx(dem, dem.client)
+    ctx['nouvelle'] = False
+    return render_template('demandes/form.html', **ctx)
+
+
+@app.route('/demandes/<int:id>/statut', methods=['POST'])
+@login_required
+def demande_statut(id):
+    dem = DemandeClient.query.get_or_404(id)
+    s = request.form.get('statut')
+    if s in [x[0] for x in DEMANDE_STATUTS]:
+        dem.statut = s
+        db.session.commit()
+        flash(f'Statut : {dem.statut_label}', 'success')
+    return redirect(url_for('demande_detail', id=id))
+
+
+def _client_depuis_demande(dem):
+    """Crée la fiche client à partir des coordonnées de la demande (si besoin)."""
+    if dem.client:
+        return dem.client
+    pro = dem.type_client not in (None, '', 'particulier')
+    nom, prenom = (dem.contact_nom or '').strip(), ''
+    if not pro and ' ' in nom:
+        prenom, nom = nom.split(' ', 1)
+    c = Client(reference=next_ref(Client, 'CLT'),
+               nom=nom or dem.societe or 'Client', prenom=prenom,
+               societe=dem.societe if pro else '', type_client='professionnel' if pro else 'particulier',
+               telephone=dem.telephone, email=dem.email, adresse=dem.adresse,
+               code_postal=dem.code_postal, ville=dem.ville,
+               notes=f"Créé depuis la demande {dem.reference}"
+                     + (f" — contact : {dem.contact_nom} ({dem.contact_fonction})" if pro and dem.contact_fonction else ''))
+    db.session.add(c)
+    db.session.flush()
+    dem.client_id = c.id
+    db.session.commit()
+    if c.adresse or c.ville:
+        threading.Thread(target=lambda: _geocoder_avec_ctx(c.id), daemon=True).start()
+    flash(f'Fiche client {c.reference} créée à partir de la demande.', 'success')
+    return c
+
+
+@app.route('/demandes/<int:id>/suite/<action>', methods=['POST'])
+@login_required
+def demande_suite(id, action):
+    dem = DemandeClient.query.get_or_404(id)
+    client = _client_depuis_demande(dem)
+    if action == 'audit':
+        return redirect(url_for('audit_nouveau', id=client.id, demande=dem.id))
+    if action == 'intervention':
+        return redirect(url_for('intervention_nouvelle', client_id=client.id, demande=dem.id))
+    return redirect(url_for('client_detail', id=client.id))
+
+
+@app.route('/demandes/<int:id>/supprimer', methods=['POST'])
+@login_required
+def demande_supprimer(id):
+    dem = DemandeClient.query.get_or_404(id)
+    db.session.delete(dem)
+    db.session.commit()
+    flash(f'Demande {dem.reference} supprimée.', 'info')
+    return redirect(url_for('demandes_liste'))
+
+
+def generer_pdf_demande(dem):
+    """Fiche de contact client imprimable (trace de la demande initiale)."""
+    if not PDF_OK:
+        raise RuntimeError("ReportLab non installé.")
+    from xml.sax.saxutils import escape as _esc
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=1.8*cm, leftMargin=1.8*cm,
+                            topMargin=1.6*cm, bottomMargin=1.6*cm,
+                            title=f"Fiche de contact {dem.reference}")
+    styles = getSampleStyleSheet()
+    s_titre = ParagraphStyle('t', parent=styles['Title'], fontSize=14, alignment=TA_CENTER, spaceAfter=2)
+    s_h = ParagraphStyle('h', parent=styles['Normal'], fontSize=10, fontName='Helvetica-Bold',
+                         textColor=colors.HexColor('#1b8fc0'), spaceBefore=8, spaceAfter=3)
+    s_n = ParagraphStyle('n', parent=styles['Normal'], fontSize=8.5, leading=11)
+    s_c = ParagraphStyle('c', parent=styles['Normal'], fontSize=8.5, alignment=TA_CENTER, textColor=colors.grey)
+    def P(v): return Paragraph(_esc(str(v or '—')).replace('\n', '<br/>'), s_n)
+    def grille(lignes, larg=(4.2*cm, 13.2*cm)):
+        t = Table([[Paragraph(f'<b>{a}</b>', s_n), P(b)] for a, b in lignes], colWidths=list(larg))
+        t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#c9d3dc')),
+                               ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f0f6fa')),
+                               ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 4)]))
+        return t
+    soc = get_param('societe', 'HPS')
+    elems = []
+    logo_path = os.path.join(os.path.dirname(__file__), 'static', 'logo.png')
+    info_soc = ' | '.join(filter(None, [get_param('adresse'), get_param('telephone'), get_param('email')]))
+    entete = Paragraph(f"<b>{_esc(soc)}</b><br/><font size='8'>{_esc(info_soc)}</font>",
+                       ParagraphStyle('sh', parent=styles['Normal'], fontSize=9, alignment=TA_RIGHT))
+    try:
+        logo = RLImage(logo_path, width=4*cm, height=1.8*cm, kind='proportional') if os.path.exists(logo_path) else ''
+    except Exception:
+        logo = ''
+    ht = Table([[logo, entete]], colWidths=[5*cm, 12.4*cm])
+    ht.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                            ('LINEBELOW', (0, 0), (-1, 0), 1.5, colors.HexColor('#1aabe3')),
+                            ('BOTTOMPADDING', (0, 0), (-1, 0), 8)]))
+    elems += [ht, Spacer(1, 0.3*cm), Paragraph('FICHE DE CONTACT CLIENT', s_titre),
+              Paragraph(f'Référence <b>{dem.reference}</b> — enregistrement de la demande initiale '
+                        f'(NF EN 16636 § 5.1)', s_c), Spacer(1, 0.2*cm)]
+
+    elems.append(Paragraph('1. Prise de contact', s_h))
+    elems.append(grille([('Date et heure', dem.date_contact.strftime('%d/%m/%Y à %H:%M') if dem.date_contact else ''),
+                         ('Mode de contact', dem.mode_label), ('Reçue par', dem.recu_par),
+                         ('Urgence', dem.urgence_label)]))
+    elems.append(Paragraph('2. Demandeur', s_h))
+    elems.append(grille([('Client', (dem.client.nom_affichage + (f' ({dem.client.reference})' if dem.client.reference else ''))
+                          if dem.client else 'Prospect (pas encore de fiche client)'),
+                         ('Contact / fonction', ' — '.join(p for p in [dem.contact_nom, dem.contact_fonction] if p)),
+                         ('Société / organisme', dem.societe), ('Téléphone', dem.telephone), ('E-mail', dem.email),
+                         ('Adresse', dem.adresse_complete),
+                         ("Lieu(x) d'intervention", dem.adresse_site or 'Identique à l\'adresse ci-dessus')]))
+    elems.append(Paragraph('3. Contexte du site', s_h))
+    elems.append(grille([('Type de client', dem.type_client_label), ('Activité', dem.activite),
+                         ('Exigences réglementaires / cahier des charges', dem.exigences),
+                         ('Spécificités du site', dem.specificites_site),
+                         ('Risques (client, tiers, environnement)', dem.risques)]))
+    elems.append(Paragraph('4. Nuisibles signalés et demande', s_h))
+    niv = dict(DEMANDE_NIVEAUX)
+    lib = dict(NUISIBLES_TYPES)
+    lignes = [[Paragraph('<b>Nuisible</b>', s_n), Paragraph('<b>Niveau estimé</b>', s_n),
+               Paragraph('<b>Localisation indiquée</b>', s_n)]]
+    for n in dem.nuisibles:
+        lignes.append([P(lib.get(n.get('type'), n.get('type'))), P(niv.get(n.get('niveau'), '') or '—'), P(n.get('zones'))])
+    if len(lignes) == 1:
+        lignes.append([P('Non précisé'), P(''), P('')])
+    tn = Table(lignes, colWidths=[5.5*cm, 3.4*cm, 8.5*cm])
+    tn.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#c9d3dc')),
+                            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f0f6fa')),
+                            ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('PADDING', (0, 0), (-1, -1), 4)]))
+    elems += [tn, Spacer(1, 0.15*cm), grille([('Demande exprimée', dem.description),
+                                              ('Type de contrat envisagé', dem.contrat_label)])]
+    elems.append(Paragraph('5. Suite donnée', s_h))
+    suite = [('Statut', dem.statut_label)]
+    if dem.audit:
+        suite.append(('Diagnostic', f"{dem.audit.reference} du {dem.audit.date_audit.strftime('%d/%m/%Y')}"))
+    if dem.intervention:
+        suite.append(('Intervention', f"{dem.intervention.reference} le "
+                                      f"{dem.intervention.date_planifiee.strftime('%d/%m/%Y à %H:%M')}"))
+    suite.append(('Commentaires', dem.commentaires))
+    elems.append(grille(suite))
+    elems += [Spacer(1, 0.4*cm),
+              Paragraph(f"Document généré le {datetime.now().strftime('%d/%m/%Y à %H:%M')} — {_esc(soc)}", s_c)]
+    doc.build(elems)
+    buf.seek(0)
+    return buf
+
+
+@app.route('/demandes/<int:id>/pdf')
+@login_required
+def demande_pdf(id):
+    dem = DemandeClient.query.get_or_404(id)
+    try:
+        buf = generer_pdf_demande(dem)
+        return send_file(buf, download_name=f"fiche_contact_{dem.reference}.pdf",
+                         mimetype='application/pdf', as_attachment=bool(request.args.get('dl')))
+    except Exception as e:
+        flash(f'Erreur PDF : {e}', 'danger')
+        return redirect(url_for('demande_detail', id=id))
 
 # ─── AMDEC (FMEA) ─────────────────────────────────────────────────────────────
 
