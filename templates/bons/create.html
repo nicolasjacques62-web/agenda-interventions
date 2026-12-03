@@ -113,7 +113,7 @@
               {% for m in materiaux %}
               <tr>
                 <td><input type="text" name="mat_designation[]" class="form-control form-control-sm" value="{{ m.designation }}"></td>
-                <td><input type="number" name="mat_quantite[]" class="form-control form-control-sm" value="{{ m.quantite }}" step="0.1"></td>
+                <td><input type="number" name="mat_quantite[]" class="form-control form-control-sm" value="{{ m.quantite }}" step="any"></td>
                 <td><input type="text" name="mat_unite[]" class="form-control form-control-sm" value="{{ m.unite }}" placeholder="pcs, m, kg…"></td>
                 <td><button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('tr').remove()"><i class="bi bi-x"></i></button></td>
               </tr>
@@ -137,7 +137,7 @@
         </div>
         <div class="col-md-4">
           <label class="form-label fw-semibold small">Temps passé (minutes)</label>
-          <input type="number" name="temps_passe" class="form-control" min="0" step="15"
+          <input type="number" name="temps_passe" class="form-control" min="0" step="1"
                  value="{{ bon.temps_passe if bon else '' }}" placeholder="Ex : 90">
         </div>
         {% if bon %}
@@ -582,7 +582,7 @@ function ajouterLigne() {
   const tr = document.createElement('tr');
   tr.innerHTML = `
     <td><input type="text" name="mat_designation[]" class="form-control form-control-sm" placeholder="Désignation"></td>
-    <td><input type="number" name="mat_quantite[]" class="form-control form-control-sm" step="0.1" placeholder="1"></td>
+    <td><input type="number" name="mat_quantite[]" class="form-control form-control-sm" step="any" placeholder="1"></td>
     <td><input type="text" name="mat_unite[]" class="form-control form-control-sm" placeholder="pcs"></td>
     <td><button type="button" class="btn btn-sm btn-outline-danger" onclick="this.closest('tr').remove()"><i class="bi bi-x"></i></button></td>
   `;
@@ -614,7 +614,7 @@ function ajouterSuivi() {
     </div>
     <div class="col-sm-2">
       <label class="form-label small fw-semibold">Heure</label>
-      <input type="time" name="suivi_heure[]" class="form-control form-control-sm" step="900" oninput="this.classList.remove('border-warning')">
+      <input type="time" name="suivi_heure[]" class="form-control form-control-sm" step="60" oninput="this.classList.remove('border-warning')">
     </div>
     <div class="col-sm-3">
       <label class="form-label small fw-semibold">Type</label>
