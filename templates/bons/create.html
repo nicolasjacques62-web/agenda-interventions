@@ -6,15 +6,29 @@
 {% endblock %}
 
 {% block content %}
-<form method="POST" enctype="multipart/form-data" id="bon-form">
+<style>
+  /* Champs obligatoires : rouges tant qu'ils sont vides */
+  .obligatoire-label { color:#dc3545; font-weight:600; }
+  #alerte-obligatoires { scroll-margin-top:90px; }
+  .champ-obligatoire.vide { border:2px solid #dc3545 !important; background:#fff5f5; }
+  .champ-obligatoire.vide:focus { box-shadow:0 0 0 .2rem rgba(220,53,69,.25); }
+  .carte-obligatoire.vide { border-color:#dc3545; }
+  .carte-obligatoire.vide > .card-header { background:#f8d7da; color:#842029; }
+</style>
+<div id="alerte-obligatoires" class="alert alert-danger d-none" role="alert">
+  <i class="bi bi-exclamation-triangle-fill me-2"></i><strong>À remplir avant de continuer :</strong>
+  <span id="liste-obligatoires"></span>
+</div>
+<p class="small mb-2"><span class="obligatoire-label">*</span> <span class="text-muted">Champs obligatoires (en rouge tant qu'ils ne sont pas remplis)</span></p>
+<form method="POST" enctype="multipart/form-data" id="bon-form" novalidate>
 <div class="row g-3">
   <div class="col-lg-8">
 
     {% if not bon %}
-    <div class="card mb-3">
-      <div class="card-header">Intervention concernée <span class="text-danger">*</span></div>
+    <div class="card mb-3 carte-obligatoire">
+      <div class="card-header">Intervention concernée <span class="obligatoire-label">*</span></div>
       <div class="card-body">
-        <select name="intervention_id" class="form-select" required>
+        <select name="intervention_id" class="form-select champ-obligatoire" data-libelle="Intervention concernée" required>
           <option value="">— Sélectionner une intervention —</option>
           {% for i in interventions %}
             <option value="{{ i.id }}" data-client="{{ i.client_id }}" data-type="{{ i.type_intervention or '' }}" data-technicien="{{ i.technicien or '' }}" {% if iid==i.id %}selected{% endif %}>
@@ -39,9 +53,9 @@
     {% endif %}
 
     <!-- Travaux effectués -->
-    <div class="card mb-3">
+    <div class="card mb-3 carte-obligatoire">
       <div class="card-header d-flex justify-content-between align-items-center">
-        <span>Travaux effectués</span>
+        <span>Travaux effectués <span class="obligatoire-label">*</span></span>
         <span class="badge bg-primary">Modèles disponibles</span>
       </div>
       <div class="card-body">
@@ -74,7 +88,7 @@
           </div>
         </div>
 
-        <textarea name="travaux_effectues" id="travaux-textarea" class="form-control" rows="6"
+        <textarea name="travaux_effectues" id="travaux-textarea" class="form-control champ-obligatoire" data-libelle="Travaux effectués" required rows="6"
                   placeholder="Décrire les travaux réalisés… ou choisissez un modèle ci-dessus.">{{ bon.travaux_effectues if bon else '' }}</textarea>
 
         <!-- Bouton ajouter (append) -->
@@ -136,9 +150,18 @@
                     placeholder="Anomalies constatées, remarques sur l'état des lieux…">{{ bon.observations if bon else '' }}</textarea>
         </div>
         <div class="col-md-4">
-          <label class="form-label fw-semibold small">Temps passé (minutes)</label>
-          <input type="number" name="temps_passe" class="form-control" min="0" step="1"
-                 value="{{ bon.temps_passe if bon else '' }}" placeholder="Ex : 90">
+          <label class="form-label fw-semibold small">Temps passé <span class="obligatoire-label">*</span></label>
+          {% set tp = bon.temps_passe if bon and bon.temps_passe else None %}
+          {% set tp_choix = [10,15,20,30,45,60,75,90,105,120,150,180,210,240,300,360,420,480] %}
+          <select name="temps_passe" class="form-select champ-obligatoire" data-libelle="Temps passé" required>
+            <option value="">— Choisir —</option>
+            {% if tp and tp not in tp_choix %}<option value="{{ tp }}" selected>{{ tp }} min</option>{% endif %}
+            {% for m in tp_choix %}
+              <option value="{{ m }}" {% if tp == m %}selected{% endif %}>
+                {%- if m < 60 -%}{{ m }} min{%- elif m % 60 == 0 -%}{{ m // 60 }} h{%- else -%}{{ m // 60 }} h {{ '%02d' % (m % 60) }}{%- endif -%}
+              </option>
+            {% endfor %}
+          </select>
         </div>
         {% if bon %}
         <div class="col-md-4">
@@ -542,6 +565,7 @@ function viderTexte() {
   if (confirm('Vider le champ travaux effectués ?')) {
     document.getElementById('travaux-textarea').value = '';
     document.getElementById('select-modele').value = '';
+    document.getElementById('travaux-textarea').dispatchEvent(new Event('input'));
   }
 }
 
@@ -688,6 +712,37 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 });
 {% endif %}
+
+// ── Champs obligatoires : rouges tant qu'ils sont vides, et blocage clair
+// (avec message visible, y compris sur iPhone) si on valide sans les remplir.
+(function () {
+  const form = document.getElementById('bon-form');
+  const champs = Array.from(form.querySelectorAll('.champ-obligatoire'));
+  const alerte = document.getElementById('alerte-obligatoires');
+  const vide = c => !String(c.value || '').trim();
+  function maj(c) {
+    c.classList.toggle('vide', vide(c));
+    const carte = c.closest('.carte-obligatoire');
+    if (carte) carte.classList.toggle('vide', vide(c));
+  }
+  champs.forEach(c => { maj(c); ['input', 'change'].forEach(ev => c.addEventListener(ev, () => {
+    maj(c); if (!champs.some(vide)) alerte.classList.add('d-none');
+  })); });
+  // Le texte d'un modèle de travaux est inséré par script : on resynchronise.
+  const sel = document.getElementById('select-modele');
+  if (sel) sel.addEventListener('change', () => setTimeout(() => champs.forEach(maj), 0));
+  // Phase de capture : passe avant l'envoi hors-ligne (offline.js).
+  form.addEventListener('submit', function (e) {
+    champs.forEach(maj);
+    const manquants = champs.filter(vide);
+    if (!manquants.length) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    document.getElementById('liste-obligatoires').textContent = manquants.map(c => c.dataset.libelle).join(', ');
+    alerte.classList.remove('d-none');
+    alerte.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => manquants[0].focus({ preventScroll: true }), 400);
+  }, true);
+})();
 
 // ── Grille AMDEC Fréquence x Gravité → niveau de risque global ──
 const GRILLE_MATRIX = {
